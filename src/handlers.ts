@@ -12,6 +12,7 @@ import { Journal, Review, cancelled, type Job } from "./journal";
 import { welcome } from "./content";
 import { withBotInfo } from "./bot-info";
 import commands from "../scripts/menu.json";
+const needsIdentity=(text:unknown)=>typeof text==="string"&&/\{bot_(?:name|mention)\}/.test(text);
 export async function join(x: Journal) {
   const a = x.j.update.chat_join_request;
   const r = await x.tg("approve", "approveChatJoinRequest", {
@@ -21,20 +22,18 @@ export async function join(x: Journal) {
   const snapshot = await x.once("account", async () => {
     const db = x.e.DB;
     const kind = r.ok ? "approved" : r.unknown ? "unresolved" : "failed";
-    const [_, read] = await db.batch<Data>([
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO effects(id,kind,patch) SELECT ?,?,CASE WHEN ? THEN json_extract(doc,'$.join') END FROM config WHERE id=1",
-        )
-        .bind(x.j.id, kind, !!(r.ok && a.user_chat_id) ? 1 : 0),
-      db.prepare("SELECT patch FROM effects WHERE id=?").bind(x.j.id),
-    ]);
-    if (!read.results.length) throw Error();
-    return JSON.parse(read.results[0].patch ?? "null");
+    // A fresh effect returns the exact settings snapshot in one statement.
+    // Only a replay of an existing id requires a separate read.
+    const inserted=await db.prepare(
+      "INSERT OR IGNORE INTO effects(id,kind,patch) SELECT ?,?,CASE WHEN ? THEN json_extract(doc,'$.join') END FROM config WHERE id=1 RETURNING patch"
+    ).bind(x.j.id,kind,r.ok&&a.user_chat_id?1:0).first<{patch:string|null}>();
+    const saved=inserted??await db.prepare("SELECT patch FROM effects WHERE id=?").bind(x.j.id).first<{patch:string|null}>();
+    if(!saved)throw Error("Join accounting snapshot unavailable");
+    return JSON.parse(saved.patch??"null");
   });
   if (snapshot) {
     const { method, payload } = post(
-      await withBotInfo(x.e),
+      needsIdentity(snapshot.text) ? await withBotInfo(x.e) : x.e,
       { join: snapshot },
       a.from,
       a.chat,
@@ -209,7 +208,7 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
       return show(a);
     if (a === "preview") {
       if (!c.join) return warn("No join message has been saved yet.");
-      const p = post(await withBotInfo(e), c, u, m.chat, "join"),
+      const p = post(needsIdentity(c.join?.text)?await withBotInfo(e):e, c, u, m.chat, "join"),
         r = await call("preview", p.method, p.payload);
       if (r.mid) {
         await cleanup(ui.preview);

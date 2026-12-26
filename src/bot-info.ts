@@ -86,24 +86,35 @@ export async function readBotInfo(e: Env) {
   if (!data || String(data.id) !== e.BOT_TOKEN.split(":")[0] || !data.username || !data.first_name) return null;
   return {data,updated_at:row.updated_at};
 }
-// Only active work reads the cache. No polling or startup request on redeploy.
-let cached: {db:D1Database; token:string; until:number; data:Data} | undefined;
-export async function withBotInfo(e: Env): Promise<Env> {
-  const now = Date.now();
-  if (!cached || cached.db !== e.DB || cached.token !== e.BOT_TOKEN || cached.until <= now) {
-    let row: Awaited<ReturnType<typeof readBotInfo>>;
-    try { row = await readBotInfo(e); }
-    catch (err) { if (e.BOT_USERNAME && e.BOT_DISPLAY_NAME) return e; throw err; }
-    if (!row) {
-      if (e.BOT_USERNAME && e.BOT_DISPLAY_NAME) return e;
-      const response = await e.ACTORS.getByName("bot-info").fetch("https://internal/info-init", {method:"POST",body:"{}"});
-      if (!response.ok) {
-        const pending = await response.json<{due:number}>();
-        throw new Pause(Math.max(Date.now(),pending.due));
-      }
-      row = await response.json<{data:Data;updated_at:number}>();
-    }
-    cached = {db:e.DB,token:e.BOT_TOKEN,until: day(row.updated_at) === day(now) ? Math.floor((now+19800000)/86400000)*86400000+86400000-19800000 : now+30000, data:row.data};
+// Cache identity only, never a stale full environment. Coalesce cold reads.
+type IdentityRow={data:Data;updated_at:number};
+let cached:{db:D1Database;token:string;until:number;data:Data}|undefined;
+let loading:{db:D1Database;token:string;promise:Promise<IdentityRow|null>}|undefined;
+async function resolveIdentity(e:Env):Promise<IdentityRow|null>{
+  let row:IdentityRow|null;
+  try{row=await readBotInfo(e);}
+  catch(err){if(e.BOT_USERNAME&&e.BOT_DISPLAY_NAME)return null;throw err;}
+  if(row)return row;
+  if(e.BOT_USERNAME&&e.BOT_DISPLAY_NAME)return null;
+  const response=await e.ACTORS.getByName("bot-info").fetch("https://internal/info-init",{method:"POST",body:"{}"});
+  if(!response.ok){
+    const pending=await response.json<{due:number}>();
+    throw new Pause(Math.max(Date.now(),Number.isFinite(pending.due)?pending.due:Date.now()+1000));
   }
-  return {...e,BOT_USERNAME:cached.data.username,BOT_DISPLAY_NAME:cached.data.first_name};
+  return response.json<IdentityRow>();
+}
+export async function withBotInfo(e:Env):Promise<Env>{
+  const now=Date.now();
+  if(cached&&cached.db===e.DB&&cached.token===e.BOT_TOKEN&&cached.until>now)
+    return {...e,BOT_USERNAME:cached.data.username,BOT_DISPLAY_NAME:cached.data.first_name};
+  if(!loading||loading.db!==e.DB||loading.token!==e.BOT_TOKEN){
+    const promise=resolveIdentity(e);
+    loading={db:e.DB,token:e.BOT_TOKEN,promise};
+  }
+  const active=loading;
+  let row:IdentityRow|null;
+  try{row=await active.promise;}finally{if(loading===active)loading=undefined;}
+  if(!row)return e;
+  cached={db:e.DB,token:e.BOT_TOKEN,until:day(row.updated_at)===day(now)?Math.floor((now+19800000)/86400000)*86400000+86400000-19800000:now+30000,data:row.data};
+  return {...e,BOT_USERNAME:row.data.username,BOT_DISPLAY_NAME:row.data.first_name};
 }

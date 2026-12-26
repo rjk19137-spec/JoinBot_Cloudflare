@@ -110,6 +110,10 @@ export class Journal {
   async effect(kind: string, doc?: Data, rev?: number) {
     return this.once("effect", async () => {
       const db = this.e.DB;
+      if(kind!=="save"){
+        await db.prepare("INSERT OR IGNORE INTO effects(id,kind,uid,patch,expected) VALUES(?,?,?,?,?)").bind(this.j.id,kind,String(this.j.uid),null,null).run();
+        return true;
+      }
       const [_, r] = await db.batch<Data>([
         db
           .prepare(
@@ -124,7 +128,7 @@ export class Journal {
           ),
         db.prepare("SELECT applied FROM effects WHERE id=?").bind(this.j.id),
       ]);
-      return kind !== "save" || r.results[0]?.applied === 1;
+      return r.results[0]?.applied === 1;
     });
   }
   async gate(data: Data) {

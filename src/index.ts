@@ -231,7 +231,7 @@ export class Actor extends DurableObject<Env> {
     if(row)return {status:200,data:row};
     if(this.infoRun){await this.infoRun;row=await readBotInfo(this.env);if(row)return {status:200,data:row};}
     const failure=await this.s.get<Data>("info:failure");
-    if(failure?.due>Date.now())return {status:503,data:{due:failure.due,pending:false}};
+    if(failure && failure.due>Date.now())return {status:503,data:{due:failure.due,pending:false}};
     await enqueueInfo(this.s,Date.now(),true);
     await this.runInfo();
     row=await readBotInfo(this.env);

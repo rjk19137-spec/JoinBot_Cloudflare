@@ -145,8 +145,11 @@ function fixture(t) {
             return { results: st.all(...args) };
           },
           async first(k) {
-            const r = st.get(...args);
-            return k ? r?.[k] : r;
+            const mutates=/^INSERT\b/i.test(sql.trim());
+            if(mutates&&control.disk)throw Error("disk");
+            const r=st.get(...args);
+            if(mutates&&control.lost){control.lost=false;throw Error("lost ack");}
+            return k?r?.[k]:r;
           },
         };
       },
@@ -910,4 +913,24 @@ test("batched rate check preserves independent deadlines and exact global gate",
   assert.deepEqual(await r.json(),[now+60000,now+10000,0]);
   await send({key:"chat:11",until:now+5000});
   assert.equal(Number(await (await send({keys:["chat:11"]})).text()),now+60000);
+});
+
+test("plain join welcome requires no identity fetch and retains user mentions",async(t)=>{
+  const f=fixture(t);
+  delete f.e.BOT_USERNAME;delete f.e.BOT_DISPLAY_NAME;
+  f.db.exec("UPDATE config SET doc='"+JSON.stringify({join:{text:"Hello {mention}"}})+"'");
+  await f.actor().fetch(request(event()));await f.fire();
+  assert.deepEqual(f.calls.map(c=>c.method),["approveChatJoinRequest","sendMessage"]);
+  assert.equal(f.calls[1].p.text,"Hello Alice");
+  assert.equal(f.calls[1].p.entities[0].type,"text_mention");
+});
+test("cold concurrent identity requests share a single getMe",async(t)=>{
+  const f=fixture(t);
+  delete f.e.BOT_USERNAME;delete f.e.BOT_DISPLAY_NAME;
+  f.control.fn=async m=>{if(m==="getMe"){await new Promise(r=>setTimeout(r,2));return {ok:true,result:{id:1,is_bot:true,username:"new_bot",first_name:"New"}};}};
+  const actor=f.actor(Actor);
+  const trigger=()=>actor.fetch(new Request("https://internal/info-init",{method:"POST",body:"{}"}));
+  const replies=await Promise.all(Array.from({length:6},trigger));
+  assert.ok(replies.every(r=>r.status===200));
+  assert.equal(f.calls.filter(c=>c.method==="getMe").length,1);
 });

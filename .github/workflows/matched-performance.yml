@@ -1,0 +1,47 @@
+name: Matched performance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/matched-performance.yml"
+      - "tests/broadcast-bench.mjs"
+permissions:
+  contents: read
+jobs:
+  matched:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 88714f13a6db7706b15746871aac8b0df3369bf1
+          path: .baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.24.0"
+          cache: npm
+      - run: npm ci
+      - name: Build baseline and candidate
+        run: |
+          cmp package-lock.json .baseline/package-lock.json
+          ln -s ../node_modules .baseline/node_modules
+          cp tests/broadcast-bench.mjs .baseline/tests/broadcast-bench.mjs
+          (cd .baseline && npm run build)
+          npm run build
+      - name: Matched isolated join and broadcast benchmarks
+        run: |
+          set -eu
+          for iteration in 1 2; do
+            echo "BASELINE $iteration"
+            (cd .baseline && node tests/bench.mjs && node tests/broadcast-bench.mjs)
+            echo "CANDIDATE $iteration"
+            node tests/bench.mjs
+            node tests/broadcast-bench.mjs
+          done

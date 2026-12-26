@@ -44,7 +44,7 @@ export function render(
 ) {
   const name =
     [user.first_name, user.last_name].filter(Boolean).join(" ") || "there";
-  const url = "https://t.me/" + e.BOT_USERNAME.replace(/^@/, "");
+  const url = e.BOT_USERNAME ? "https://t.me/" + e.BOT_USERNAME.replace(/^@/, "") : undefined;
   const values: Data = {
     mention: name,
     user_name: name,
@@ -58,6 +58,7 @@ export function render(
   const text = source.replace(
     /\{(mention|user_name|bot_name|bot_mention|chat)\}/g,
     (raw, key, i) => {
+      if ((key==="bot_name"||key==="bot_mention") && (!e.BOT_DISPLAY_NAME || (key==="bot_mention"&&!url)))throw Error("Bot identity unavailable");
       const v = values[key],
         link =
           key === "mention"
