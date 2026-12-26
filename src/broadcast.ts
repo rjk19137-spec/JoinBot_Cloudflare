@@ -9,8 +9,9 @@ async function proof(x: Journal) {
   const name = "copies:" + x.j.id + ":" + b.receipts[0].seq;
   const expires =
     "expire:" + String(Date.now() + 172800000).padStart(16, "0") + ":" + name;
-  await x.s.put({ [name]: b.receipts, [expires]: name });
+  const receipts=b.receipts;
   delete b.receipts;
+  await x.s.put({[name]:receipts,[expires]:name,[x.key]:x.j});
 }
 // V2 broadcasts retain one durable journal per recipient. The parent advances
 // only after the bounded group settles; the aggregate and item removal are
@@ -47,12 +48,13 @@ async function parallelGroup(x:Journal,stop=false) {
   if(stop){
     for(const {item,runner} of items)if(item.flight)await runner.record(item.flight.key,{unknown:true});
   }
-  const unknown=items.some(({item})=>item.steps.copy?.unknown||item.steps.pin?.unknown||item.flight);
+  // Ambiguous recipients require review, but must not discard another
+  // recipient's confirmed FloodWait or unattempted operation.
   const done=({item}:{item:Job})=>{
     const c=item.steps.copy;
-    return !!c && !c.unknown && (!c.ok || !b.pin || (!!item.steps.pin && !item.steps.pin.unknown));
+    return !!c && (c.unknown || !c.ok || !b.pin || !!item.steps.pin);
   };
-  if(!stop && !unknown && !items.every(done)){
+  if(!stop && !items.every(done)){
     j.due=Math.min(...items.filter(v=>!done(v)).map(({item})=>Math.max(Date.now(),item.due)));
     await x.save();
     return;
@@ -65,13 +67,15 @@ async function parallelGroup(x:Journal,stop=false) {
       (b.receipts??=[]).push({seq:v.seq,uid:v.uid,mid:c.mid});
     }else if(c&&!c.unknown)b.failed++;
     if(p&&!p.unknown)b[p.ok?"pinned":"pinFailed"]++;
-    if(unknown && c?.ok && b.pin && !p)
-      reviews["review:"+j.id+":"+v.seq+":pending-pin"]={id:j.id,source:b.source,chat:v.uid,copied:c.mid,method:"pinChatMessage",state:"not-confirmed"};
+    if(c?.unknown)b.unresolved=(b.unresolved??0)+1;
+    if(p?.unknown)b.pinUnresolved=(b.pinUnresolved??0)+1;
+    if(stop && c?.ok && b.pin && !p)
+      reviews["review:"+j.id+":"+v.seq+":cancelled-pin"]={id:j.id,source:b.source,chat:v.uid,copied:c.mid,method:"pinChatMessage",state:"cancelled-before-confirmation"};
   }
   b.cursor=group.at(-1)!.seq;
   b.page.splice(0,group.length);
   if(stop)b.state="cancelled";
-  else if(unknown)b.state="review";
+  else if(!b.page.length&&b.cursor>=b.high)b.state=(b.unresolved||b.pinUnresolved)?"review":"completed";
   j.due=0;
   await s.transaction(async t=>{
     await t.put({[x.key]:j,...reviews});
@@ -108,7 +112,7 @@ export async function broadcast(x: Journal) {
         .bind(b.cursor, b.high)
         .all();
       b.page = results;
-      if (!results.length) b.state = "completed";
+      if (!results.length) b.state = (b.unresolved||b.pinUnresolved) ? "review" : "completed";
       await x.save();
     }
     if(b.parallel && b.state==="active") await parallelGroup(x);

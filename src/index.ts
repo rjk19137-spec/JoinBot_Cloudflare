@@ -317,10 +317,17 @@ export class Actor extends DurableObject<Env> {
     }
     if (remove.length) await s.delete(remove);
     const ui = (await s.get<Data>("ui")) ?? {};
-    const active = await s.get<string>("active");
-    const head = active
-      ? ([active, await s.get<Job>(active)] as const)
-      : await first(s, "q:");
+    let active=await s.get<string>("active");
+    let head=active?([active,await s.get<Job>(active)] as const):await first(s,"q:");
+    if(active&&!head?.[1]){
+      // A dangling pointer must not permanently block later valid receipts.
+      await s.transaction(async t=>{
+        await t.put("review:missing-active:"+String(active),{key:active,at:now,reason:"missing-checkpoint"});
+        await t.delete("active");
+      });
+      active=undefined;
+      head=await first(s,"q:");
+    }
     const b = await s.get<Job>("broadcast");
     const stop = b && (!owner(this.env, b.uid) || (await cancelled(s, b)));
     if (b && stop) await this.execute("broadcast", b, ui);
@@ -365,14 +372,14 @@ export class Actor extends DurableObject<Env> {
       await x.publish();
       if (key === "broadcast") {
         if (await broadcast(x)) {
-          const { state, delivered, failed, pinned, pinFailed } = j.update;
+          const { state, delivered, failed, pinned, pinFailed,unresolved,pinUnresolved } = j.update;
           await s.transaction(async (t) => {
             await t.put("last", {
               state,
               delivered,
               failed,
               pinned,
-              pinFailed,
+              pinFailed,unresolved,pinUnresolved,
             });
             await t.delete(key);
           });

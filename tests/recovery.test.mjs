@@ -961,3 +961,38 @@ test("review checkpoint and uncertain receipt are written together",async(t)=>{
   assert.ok(await f.s.get("review:1:send"));
   assert.equal(f.calls.length,0);
 });
+
+test("a missing active receipt cannot block a later valid command",async(t)=>{
+  const f=fixture(t);
+  await f.s.put("active","q:missing");
+  await f.actor(Actor).fetch(request(message(2,"/settings")));
+  await f.fire(Actor);
+  assert.ok(f.calls.some(c=>c.method==="sendMessage"));
+  assert.ok(await f.s.get("review:missing-active:q:missing"));
+});
+test("unknown recipient never discards another recipient's confirmed FloodWait",async(t)=>{
+  const f=fixture(t),j=batch(f,8);
+  j.update.parallel=true;
+  let now=Date.now(),once=true;
+  t.mock.method(Date,"now",()=>now);
+  f.control.fn=(method,p)=>{
+    if(method==="copyMessage"&&p.chat_id==="1")return {ok:true,result:{}};
+    if(method==="pinChatMessage"&&p.chat_id==="2"&&once){once=false;return {...wait(60),scope:"chat"};}
+  };
+  await f.s.put("broadcast",j);
+  await f.fire(Actor);
+  let saved=await f.s.get("broadcast");
+  assert.equal(saved.update.state,"active");
+  assert.equal(saved.update.cursor,0);
+  assert.equal(saved.due,now+60000);
+  now+=59999;await f.fire(Actor);
+  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage"&&c.p.chat_id==="2").length,1);
+  now++;for(let i=0;i<8;i++)await f.fire(Actor);
+  saved=await f.s.get("broadcast");
+  assert.equal(saved.update.state,"review");
+  assert.equal(saved.update.delivered,7);
+  assert.equal(saved.update.pinned,7);
+  assert.equal(saved.update.unresolved,1);
+  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,8);
+  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage"&&c.p.chat_id==="2").length,2);
+});

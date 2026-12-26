@@ -301,11 +301,11 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
             ).first<Data>(),
         );
         const b = await x.once("last", async () => {
-          const { state, delivered, failed, pinned, pinFailed } =
+          const { state, delivered, failed, pinned, pinFailed, unresolved, pinUnresolved } =
             (await s.get<Job>("broadcast"))?.update ??
             (await s.get<Data>("last")) ??
             {};
-          return { state, delivered, failed, pinned, pinFailed };
+          return { state, delivered, failed, pinned, pinFailed, unresolved, pinUnresolved };
         });
         if (!stats) throw Error();
         r = await call("stats", "sendMessage", {
@@ -396,6 +396,8 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
           failed: 0,
           pinned: 0,
           pinFailed: 0,
+          unresolved:0,
+          pinUnresolved:0,
         },
       },
     };
@@ -451,5 +453,6 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
 }
 const boot = Date.now();
 export function summary(b: Data) {
-  return `Broadcast ${b.state}. Delivered ${b.delivered}. Failed ${b.failed}. Pinned ${b.pinned}. Pin failures ${b.pinFailed}. Processed ${b.delivered + b.failed}.`;
+  const uncertain=b.unresolved??0,pinUncertain=b.pinUnresolved??0;
+  return `Broadcast ${b.state}. Delivered ${b.delivered}. Failed ${b.failed}. Pinned ${b.pinned}. Pin failures ${b.pinFailed}. Processed ${b.delivered+b.failed+uncertain}.`+(uncertain||pinUncertain?` Unconfirmed copies ${uncertain}. Unconfirmed pins ${pinUncertain}.`:"");
 }
