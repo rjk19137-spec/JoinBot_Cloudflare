@@ -1051,14 +1051,12 @@ test("failed owner menu reconciles on owner contact and leaves verified scopes u
     }
   };
   const trigger = (owner) =>
-    f
-      .actor(Actor)
-      .fetch(
-        new Request("https://internal/activation", {
-          method: "POST",
-          body: JSON.stringify({ owner }),
-        }),
-      );
+    f.actor(Actor).fetch(
+      new Request("https://internal/activation", {
+        method: "POST",
+        body: JSON.stringify({ owner }),
+      }),
+    );
   await trigger("11");
   for (let i = 0; i < 8; i++) await f.fire(Actor);
   assert.equal(
