@@ -5,6 +5,7 @@ import { join, handle, type Result } from "./handlers";
 import { broadcast } from "./broadcast";
 import { INFO_CRON, enqueueInfo, refreshInfo, readBotInfo } from "./bot-info";
 import { enqueueActivation, runActivation } from "./activation";
+import { enqueueMenus, runMenus } from "./menus";
 const reply = (status = 200) => new Response(null, { status });
 const id = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
 const ttl = 172800000;
@@ -161,12 +162,17 @@ export default {
     )
       return reply();
     try {
-      return await (u.chat_join_request ? e.JOINS : e.ACTORS)
+      const accepted = await (u.chat_join_request ? e.JOINS : e.ACTORS)
         .getByName(name)
         .fetch("https://internal/accept", {
           method: "POST",
           body: JSON.stringify(u),
         });
+      if (accepted.ok && u.message && owner(e,u.message.from.id) && cmd(u.message)==="/commands") {
+        try { await e.ACTORS.getByName("bot-activation").fetch("https://internal/activation",{method:"POST",body:"{}"}); }
+        catch { console.error("Command menu setup could not be queued"); }
+      }
+      return accepted;
     } catch {
       return reply(503);
     }
@@ -219,7 +225,8 @@ export class Actor extends DurableObject<Env> {
     if (new URL(r.url).pathname === "/repair") return repair(this.ctx.storage);
     const u = await r.json<Data>();
     if (new URL(r.url).pathname === "/activation") {
-      await enqueueActivation(this.s);
+      if (await this.s.get("activation:done") === "registered") await enqueueMenus(this.s,this.env);
+      else await enqueueActivation(this.s);
       return reply();
     }
     if (new URL(r.url).pathname === "/info") {
@@ -284,6 +291,7 @@ export class Actor extends DurableObject<Env> {
   async alarm() {
     try {
       if (await this.s.get("activation:pending")) { await runActivation(this.s,this.env); return; }
+      if (await this.s.get("menu:pending")) { await runMenus(this.s,this.env); return; }
       if (await this.s.get("info:pending")) { await this.runInfo(); return; }
       await this.tick();
     } catch {

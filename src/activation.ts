@@ -1,5 +1,6 @@
 import type { Data, Env } from "./ui";
 import { refusal, scopes } from "./journal";
+import { enqueueMenus } from "./menus";
 export const activationURL = "https://joinbot.wake33029.workers.dev/telegram";
 type Activation = { phase: string; due: number; gate?: Data; sending?: boolean; confirmed?: boolean };
 export async function enqueueActivation(s: DurableObjectStorage) {
@@ -19,6 +20,7 @@ export async function runActivation(s: DurableObjectStorage,e: Env) {
       await t.delete("activation:pending");
     });
     console.info("Webhook activation: " + status);
+    if(status==="registered")await enqueueMenus(s,e);
   }
   if (!e.BOT_TOKEN || !e.OWNER_IDS || !e.WEBHOOK_SECRET || e.WEBHOOK_SECRET.length < 32) return finish("configuration_missing");
   if (p.due > Date.now()) { await s.setAlarm(p.due); return; }

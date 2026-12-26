@@ -116,6 +116,7 @@ function fixture(t) {
   db.exec(readFileSync("migrations/0001.sql", "utf8"));
   db.exec(readFileSync("migrations/0002_bot_info.sql", "utf8"));
   db.exec(readFileSync("migrations/0003_bot_activation.sql", "utf8"));
+  db.exec(readFileSync("migrations/0004_bot_menu.sql", "utf8"));
   t.after(() => db.close());
   const calls = [],
     s = new Store(),
@@ -759,7 +760,10 @@ test("one-time webhook activation checks existing URL, preserves pending updates
   const get=e.ACTORS.getByName;
   e.ACTORS.getByName=(name)=>name==="bot-info"?{fetch:async()=>Response.json({})}:get(name);
   let registered=false;
+  const menusByScope=new Map();
   control.fn=(method,p)=>{
+    if(method==="setMyCommands"){menusByScope.set(JSON.stringify(p.scope),p.commands);return {ok:true,result:true};}
+    if(method==="getMyCommands")return {ok:true,result:menusByScope.get(JSON.stringify(p.scope))??[]};
     if(method==="getWebhookInfo")return {ok:true,result:{url:registered?target:""}};
     if(method==="setWebhook"){
       assert.equal(p.url,target);
@@ -775,8 +779,13 @@ test("one-time webhook activation checks existing URL, preserves pending updates
   for(let i=0;i<4;i++)await fire(Actor);
   assert.deepEqual(calls.map(c=>c.method),["getWebhookInfo","setWebhook","getWebhookInfo"]);
   assert.equal(db.prepare("SELECT status FROM bot_activation WHERE id=1").get().status,"registered");
-  await trigger(); await fire(Actor);
-  assert.equal(calls.length,3);
+  await trigger();
+  for(let i=0;i<7;i++)await fire(Actor);
+  assert.equal(calls.filter(c=>c.method==="setMyCommands").length,3);
+  assert.equal(calls.filter(c=>c.method==="getMyCommands").length,3);
+  assert.deepEqual(JSON.parse(db.prepare("SELECT doc FROM bot_menu WHERE id=1").get().doc),{default:"verified",11:"verified",22:"verified"});
+  await trigger();await fire(Actor);
+  assert.equal(calls.length,9);
 });
 test("activation never replaces an unrelated webhook", async(t)=>{
   const {actor,fire,control,calls,db,e}=fixture(t);
