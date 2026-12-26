@@ -704,3 +704,13 @@ test("join alarm drains six due jobs and schedules remaining backlog", async (t)
   assert.deepEqual(processed, [1, 2, 3, 4, 5, 6]);
   assert.equal(s.at, now);
 });
+
+test("join alarm failure does not postpone an earlier scheduled wake", async (t) => {
+  const { actor, s } = fixture(t);
+  t.mock.method(Date, "now", () => 1000);
+  await actor().fetch(request(event()));
+  const j = actor();
+  j.process = async () => { await s.setAlarm(1100); throw Error("storage"); };
+  await j.alarm();
+  assert.equal(s.at, 1100);
+});

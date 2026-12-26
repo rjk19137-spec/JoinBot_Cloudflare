@@ -242,7 +242,7 @@ export class Actor extends DurableObject<Env> {
       await this.tick();
     } catch {
       console.error("Actor storage or execution failure. Retrying checkpoint.");
-      await this.s.setAlarm(Date.now() + 5000);
+      await wake(this.s, Date.now() + 5000);
     }
   }
   async tick() {
@@ -473,7 +473,7 @@ export class Join extends DurableObject<Env> {
       });
     } catch {
       console.error("Join checkpoint unavailable");
-      await s.setAlarm(Date.now() + 5000);
+      await wake(s, Date.now() + 5000);
     }
   }
   async process(key: string, j: Job) {
