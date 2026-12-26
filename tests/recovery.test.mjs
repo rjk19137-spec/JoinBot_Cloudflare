@@ -2,20 +2,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { registerHooks } from "node:module";
 import { menus, registration } from "../scripts/telegram.mjs";
 // Exercise the exact dry-run code with a controlled clock and faulting storage.
 // The independent workerd suite uses the unmodified bundle and actual bindings.
-const aliases = new Set();
-const source =
-  "class TestDurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} }\n" +
-  readFileSync("dist/index.js", "utf8").replace(
-    /import\s*\{\s*DurableObject(?:\s+as\s+(\w+))?\s*\}\s*from\s*["']cloudflare:workers["'];?/g,
-    (_, alias = "DurableObject") => {
-      if (aliases.has(alias)) return "";
-      aliases.add(alias);
-      return `const ${alias} = TestDurableObject;`;
-    },
+// Resolve the Workers-only built-in in the controlled Node test environment.
+// No textual rewrite of the production bundle's import declarations.
+const adapter =
+  "data:text/javascript," +
+  encodeURIComponent(
+    "export class DurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} }",
   );
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "cloudflare:workers")
+      return { url: adapter, shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
+const source = readFileSync("dist/index.js", "utf8");
 const {
   Actor,
   Join,
@@ -38,6 +43,7 @@ const {
         "\nexport {Journal,Pause,handle,broadcast,refusal,scopes,render,page,keyboard,post,validUrl}",
     ).toString("base64")
 );
+hooks.deregister();
 class Store {
   map = new Map();
   writes = 0;
