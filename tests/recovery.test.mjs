@@ -179,7 +179,7 @@ function fixture(t) {
     const method = url.split("/").pop(),
       p = JSON.parse(init.body);
     calls.push({ method, p });
-    const result = control.fn?.(method, p);
+    const result = await control.fn?.(method, p);
     return Response.json(
       result ?? {
         ok: true,
@@ -797,4 +797,76 @@ test("activation never replaces an unrelated webhook", async(t)=>{
   await fire(Actor);await fire(Actor);
   assert.deepEqual(calls.map(c=>c.method),["getWebhookInfo"]);
   assert.equal(db.prepare("SELECT status FROM bot_activation WHERE id=1").get().status,"different_existing_webhook_preserved");
+});
+
+test("parallel broadcast overlaps up to four independent recipients, preserves copy then pin",async(t)=>{
+  const f=fixture(t),j=batch(f,8);
+  j.update.parallel=true;
+  let active=0,peak=0;
+  f.control.fn=async(method,p)=>{
+    if(!["copyMessage","pinChatMessage"].includes(method))return;
+    active++;peak=Math.max(peak,active);
+    await new Promise(r=>setTimeout(r,2));
+    active--;
+    return {ok:true,result:method==="copyMessage"?{message_id:100+Number(p.chat_id)}:true};
+  };
+  await f.s.put("broadcast",j);
+  for(let i=0;i<8&&await f.s.get("broadcast");i++)await f.fire(Actor);
+  assert.ok(peak>1&&peak<=4);
+  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,8);
+  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage").length,8);
+  for(const c of f.calls.filter(c=>c.method==="pinChatMessage"))assert.equal(c.p.message_id,100+Number(c.p.chat_id));
+  assert.equal((await f.s.get("last")).delivered,8);
+  assert.equal((await f.s.get("last")).pinned,8);
+  assert.equal((await f.s.list({prefix:"broadcast-item:",limit:99})).size,0);
+});
+test("parallel broadcast persists recipient FloodWait and does not repeat confirmed copies",async(t)=>{
+  const f=fixture(t),j=batch(f,4);
+  j.update.parallel=true;
+  let now=Date.now(),rejected=false;
+  t.mock.method(Date,"now",()=>now);
+  f.control.fn=(m,p)=>{
+    if(m==="pinChatMessage"&&p.chat_id==="2"&&!rejected){rejected=true;return {...wait(60),scope:"chat"};}
+  };
+  await f.s.put("broadcast",j);
+  await f.fire(Actor);
+  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,4);
+  assert.equal((await f.s.get("broadcast")).due,now+60000);
+  now+=59999;await f.fire(Actor);
+  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage"&&c.p.chat_id==="2").length,1);
+  now++;for(let i=0;i<5&&await f.s.get("broadcast");i++)await f.fire(Actor);
+  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,4);
+  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage"&&c.p.chat_id==="2").length,2);
+  assert.equal((await f.s.get("last")).pinned,4);
+});
+test("parallel broadcast cancellation retains successful copies and never resumes pending pin",async(t)=>{
+  const f=fixture(t),j=batch(f,4);
+  j.update.parallel=true;
+  f.control.fn=(m,p)=>m==="pinChatMessage"&&p.chat_id==="2"?{...wait(60),scope:"chat"}:undefined;
+  await f.s.put("broadcast",j);
+  await f.fire(Actor);
+  await f.actor(Actor).fetch(request(message(2,"/cancel")));
+  const before=f.calls.filter(c=>c.method==="pinChatMessage").length;
+  await f.fire(Actor);
+  await f.fire(Actor);
+  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage").length,before);
+  assert.equal((await f.s.get("last")).state,"cancelled");
+  assert.equal((await f.s.get("last")).delivered,4);
+});
+test("parallel ambiguous recipient remains in review without replay",async(t)=>{
+  const f=fixture(t),j=batch(f,4);
+  j.update.parallel=true;
+  const base=globalThis.fetch;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url.endsWith("/copyMessage")&&JSON.parse(init.body).chat_id==="2")throw Error("lost ACK");
+    return base(url,init);
+  });
+  await f.s.put("broadcast",j);
+  await f.fire(Actor);
+  const saved=await f.s.get("broadcast");
+  assert.equal(saved.update.state,"review");
+  assert.equal(saved.update.reported,true);
+  assert.ok(await f.s.get("review:1:2:copy"));
+  const count=f.calls.length;await f.fire(Actor);
+  assert.equal(f.calls.length,count);
 });

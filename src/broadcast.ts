@@ -1,4 +1,4 @@
-import { Journal, cancelled } from "./journal";
+import { Journal, GateBatch, Pause, cancelled, type Job } from "./journal";
 import { owner } from "./ui";
 import { summary } from "./handlers";
 // Keep confirmed server message IDs in bounded pages. A crash between the
@@ -12,10 +12,82 @@ async function proof(x: Journal) {
   await x.s.put({ [name]: b.receipts, [expires]: name });
   delete b.receipts;
 }
+// V2 broadcasts retain one durable journal per recipient. The parent advances
+// only after the bounded group settles; the aggregate and item removal are
+// atomic. Old jobs continue using their original single-recipient checkpoints.
+async function parallelGroup(x:Journal,stop=false) {
+  const {j,s,e}=x,b=j.update;
+  const group=(b.page??[]).slice(0,4) as {seq:number;uid:string}[];
+  if(!group.length){if(stop)b.state="cancelled";return;}
+  const keys=group.map(v=>"broadcast-item:"+j.id+":"+v.seq);
+  const stored=await s.get<Job>(keys);
+  const gate=new GateBatch(e);
+  const items=group.map((v,i)=>{
+    const key=keys[i],item=stored.get(key)??{id:j.id,uid:j.uid,at:j.at,due:0,update:{source:b.source},steps:{}};
+    return {v,key,item,runner:new Journal(e,s,key,item,gate)};
+  });
+  const settled=await Promise.allSettled(items.map(async ({v,item,runner})=>{
+    await runner.publish();
+    if(stop || await cancelled(s,j))return;
+    if(item.due>Date.now())return;
+    try{
+      const copy=await runner.tg("copy","copyMessage",{chat_id:v.uid,from_chat_id:j.uid,message_id:b.source,reply_markup:b.markup});
+      if(copy.ok && b.pin){
+        item.update.copied=copy.mid;
+        await runner.tg("pin","pinChatMessage",{chat_id:v.uid,message_id:copy.mid,disable_notification:true});
+      }
+    }catch(err){
+      if(!(err instanceof Pause))throw err;
+      item.due=err.until;
+      await runner.save();
+    }
+  }));
+  if(settled.some(v=>v.status==="rejected"))throw Error("Broadcast item checkpoint unavailable");
+  stop=stop||!owner(e,j.uid)||await cancelled(s,j);
+  if(stop){
+    for(const {item,runner} of items)if(item.flight)await runner.record(item.flight.key,{unknown:true});
+  }
+  const unknown=items.some(({item})=>item.steps.copy?.unknown||item.steps.pin?.unknown||item.flight);
+  const done=({item}:{item:Job})=>{
+    const c=item.steps.copy;
+    return !!c && !c.unknown && (!c.ok || !b.pin || (!!item.steps.pin && !item.steps.pin.unknown));
+  };
+  if(!stop && !unknown && !items.every(done)){
+    j.due=Math.min(...items.filter(v=>!done(v)).map(({item})=>Math.max(Date.now(),item.due)));
+    await x.save();
+    return;
+  }
+  const reviews:Record<string,unknown>={};
+  for(const {v,item} of items){
+    const c=item.steps.copy,p=item.steps.pin;
+    if(c?.ok){
+      b.delivered++;
+      (b.receipts??=[]).push({seq:v.seq,uid:v.uid,mid:c.mid});
+    }else if(c&&!c.unknown)b.failed++;
+    if(p&&!p.unknown)b[p.ok?"pinned":"pinFailed"]++;
+    if(unknown && c?.ok && b.pin && !p)
+      reviews["review:"+j.id+":"+v.seq+":pending-pin"]={id:j.id,source:b.source,chat:v.uid,copied:c.mid,method:"pinChatMessage",state:"not-confirmed"};
+  }
+  b.cursor=group.at(-1)!.seq;
+  b.page.splice(0,group.length);
+  if(stop)b.state="cancelled";
+  else if(unknown)b.state="review";
+  j.due=0;
+  await s.transaction(async t=>{
+    await t.put({[x.key]:j,...reviews});
+    await t.delete(keys);
+  });
+}
 export async function broadcast(x: Journal) {
   const { j, s, e } = x,
     b = j.update;
   if (!owner(e, j.uid) || (await cancelled(s, j))) {
+    if(b.parallel){
+      await parallelGroup(x,true);
+      await proof(x);
+      b.state="cancelled";
+      return true;
+    }
     if (j.flight) await x.record(j.flight.key, { unknown: true });
     if (j.steps.copy?.mid && b.page?.length) {
       const { seq, uid } = b.page[0];
@@ -39,7 +111,8 @@ export async function broadcast(x: Journal) {
       if (!results.length) b.state = "completed";
       await x.save();
     }
-    for (let n = 0; n < 4 && b.page.length; n++) {
+    if(b.parallel && b.state==="active") await parallelGroup(x);
+    else for (let n = 0; n < 4 && b.page.length; n++) {
       const { seq, uid } = b.page[0],
         pin = !!b.copied;
       const result = pin
@@ -75,6 +148,7 @@ export async function broadcast(x: Journal) {
     }
     if (b.state === "active") return false;
     await proof(x);
+    if(b.state==="cancelled")return true;
   }
   const text =
     "<i>" +
@@ -89,7 +163,8 @@ export async function broadcast(x: Journal) {
     ...p,
     message_id: b.progress,
   });
-  if (r.replace) await x.tg("fallback", "sendMessage", p);
+  const final=r.replace?await x.tg("fallback", "sendMessage", p):r;
+  if(final.unknown)b.state="review";
   b.reported = true;
   return b.state !== "review";
 }

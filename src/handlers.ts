@@ -385,6 +385,7 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
         steps: {},
         update: {
           state: "active",
+          parallel: true,
           source: m.message_id,
           markup: m.reply_markup,
           progress: r.mid,
