@@ -123,12 +123,12 @@ test("workerd with real SQLite DO alarms and D1", async (t) => {
         "editMessageCaption",
       );
       assert.equal(a.id, r.id);
-      assert.match(a.p.caption, /ABOUT JOINBOT/);
+      assert.match(a.p.caption, /✨ ᴀʙᴏᴜᴛ ᴍᴇ/);
       const b = await step(
         click(r.id, "about:back", 73, { photo: [{}] }),
         "editMessageCaption",
       );
-      assert.match(b.p.caption, /WELCOME TO JOINBOT/);
+      assert.match(b.p.caption, /✦ <b>𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐉𝐎𝐈𝐍 𝐁𝐎𝐓<\/b> ✦/);
       const stale = await step(
         click(r.id, "about:back", 73),
         "answerCallbackQuery",

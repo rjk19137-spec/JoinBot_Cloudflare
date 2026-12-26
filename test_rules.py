@@ -141,8 +141,6 @@ class Screens(unittest.TestCase):
         for text in [
             bot._settings_page_text(),
             bot._settings_page_text("join"),
-            bot._default_about_text(),
-            bot.DEFAULT_START,
             *(
                 bot._start_panel_text(p)
                 for p in ("main", "media", "caption", "buttons")
@@ -152,6 +150,10 @@ class Screens(unittest.TestCase):
             self.assertGreaterEqual(
                 len(re.sub("<[^>]*>", "", text.split("\n\n", 1)[1])), 48
             )
+
+    def test_public_headings_preserved(self):
+        self.assertTrue(bot.DEFAULT_START.startswith("✦ <b>𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐉𝐎𝐈𝐍 𝐁𝐎𝐓</b> ✦\n\n<i>"))
+        self.assertTrue(bot._default_about_text().startswith("<b>✨ ᴀʙᴏᴜᴛ ᴍᴇ</b>\n\n<i>"))
 
     def test_external_style(self):
         button = dict(

@@ -56,6 +56,29 @@ export function refusal(
           : scopes(method).at(-1);
   return { key, until: now + delay };
 }
+// Coalesce checks arriving in the same microtask. No cached permits or timers.
+export class GateBatch {
+  private pending: {keys:string[]; resolve:(v:number)=>void; reject:(e:unknown)=>void}[] = [];
+  constructor(private e: Env) {}
+  check(keys:string[]):Promise<number> {
+    return new Promise((resolve,reject)=>{
+      this.pending.push({keys,resolve,reject});
+      if(this.pending.length===1) queueMicrotask(()=>void this.flush());
+    });
+  }
+  private async flush() {
+    const batch=this.pending.splice(0,8);
+    if(this.pending.length)queueMicrotask(()=>void this.flush());
+    try {
+      const stub=this.e.ACTORS.getByName("limits");
+      const r=await stub.fetch("https://internal/limits",{method:"POST",body:JSON.stringify({checks:batch.map(x=>x.keys)})});
+      if(!r.ok)throw Error("Rate gate unavailable");
+      const values=await r.json<number[]>();
+      if(!Array.isArray(values)||values.length!==batch.length||values.some(v=>!Number.isFinite(v)||v<0))throw Error("Invalid rate gate result");
+      batch.forEach((x,i)=>x.resolve(values[i]));
+    } catch(err){batch.forEach(x=>x.reject(err));}
+  }
+}
 export class Journal {
   calls = 0;
   constructor(
@@ -63,6 +86,7 @@ export class Journal {
     public s: DurableObjectStorage,
     public key: string,
     public j: Job,
+    private batch?: GateBatch,
   ) {}
   save() {
     return this.s.put(this.key, this.j);
@@ -104,13 +128,16 @@ export class Journal {
     });
   }
   async gate(data: Data) {
+    if(this.batch && data.keys)return this.batch.check(data.keys);
     const stub = this.e.ACTORS.getByName("limits");
     const r = await stub.fetch("https://internal/limits", {
       method: "POST",
       body: JSON.stringify(data),
     });
     if (!r.ok) throw Error();
-    return Number(await r.text());
+    const due=Number(await r.text());
+    if(!Number.isFinite(due)||due<0)throw Error("Invalid rate gate result");
+    return due;
   }
   async publish() {
     if (this.j.gate) {
@@ -129,7 +156,7 @@ export class Journal {
     if (++this.calls > 8) throw new Pause(Date.now());
     const due = await this.gate({ keys: scopes(method, p.chat_id) });
     if (due > Date.now()) throw new Pause(due);
-    if (this.key === "broadcast" && (await cancelled(this.s, j)))
+    if ((this.key === "broadcast" || this.key.startsWith("broadcast-item:")) && (await cancelled(this.s, j)))
       throw new Pause(Date.now());
     j.flight = {
       key,
@@ -165,6 +192,7 @@ export class Journal {
       )
         throw Error();
     } catch {
+      console.warn("Telegram operation outcome uncertain", {method});
       return this.record(key, { unknown: true });
     }
     const gate = !r.ok && refusal(r, method, p, Date.now(), header);
@@ -177,6 +205,7 @@ export class Journal {
       throw new Pause(gate.until);
     }
     const description = String(r.description || "");
+    if(!r.ok) console.warn("Telegram operation rejected", {method,code:Number.isSafeInteger(r.error_code)?r.error_code:0});
     if (
       !r.ok &&
       /message is not modified/i.test(description) &&
@@ -206,7 +235,8 @@ export class Journal {
   async record(key: string, result: Data) {
     if (result.unknown) {
       this.j.review = this.j.flight;
-      await this.s.put("review:" + this.j.id + ":" + key, {
+      const suffix=this.key.startsWith("broadcast-item:") ? this.key.split(":").at(-1)+":"+key : key;
+      await this.s.put("review:" + this.j.id + ":" + suffix, {
         ...this.j.flight,
         id: this.j.id,
         source: this.j.update.source,

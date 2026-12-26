@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { cmd, owner, type Data, type Env } from "./ui";
-import { Journal, Pause, Review, type Job, cancelled } from "./journal";
+import { Journal, GateBatch, Pause, Review, type Job, cancelled } from "./journal";
 import { join, handle, type Result } from "./handlers";
 import { broadcast } from "./broadcast";
 import { INFO_CRON, enqueueInfo, refreshInfo, readBotInfo } from "./bot-info";
@@ -139,7 +139,7 @@ export default {
       const target = u?.target;
       if (
         typeof target !== "string" ||
-        !/^(limits|user:[1-9][0-9]{0,18}|join:([0-9]|[12][0-9]|3[01]))$/.test(
+        !/^(limits|bot-info|bot-activation|user:[1-9][0-9]{0,18}|join:([0-9]|[12][0-9]|3[01]))$/.test(
           target,
         )
       )
@@ -197,6 +197,10 @@ async function repair(s: DurableObjectStorage) {
     (running && !running.update.reported) ||
     (await first(s, "limit:")) ||
     (await first(s, "gc:")) ||
+    (await first(s, "due:")) ||
+    (await s.get("info:pending")) ||
+    (await s.get("activation:pending")) ||
+    (await s.get("menu:pending")) ||
     (await first(s, "expire:")) ||
     (await s.get("active")) ||
     (await s.get<Data>("ui"))?.expires
@@ -248,14 +252,22 @@ export class Actor extends DurableObject<Env> {
       return Response.json({due:pending?.due ?? Date.now()+1000,pending:!!pending}, {status:503});
     }
     if (new URL(r.url).pathname === "/limits") {
+      if (Array.isArray(u.checks)) {
+        const checks=u.checks as string[][];
+        if(!checks.length||checks.length>8||checks.some(k=>!Array.isArray(k)||k.length>4||k.some(x=>typeof x!=="string"||x.length>100)))return reply(400);
+        const map=await this.s.get<number>([...new Set(checks.flat())]);
+        return Response.json(checks.map(keys=>Math.max(0,...keys.map(k=>map.get(k)??0))));
+      }
       if (u.keys) {
         const map = await this.s.get<number>(u.keys as string[]);
         return new Response(String(Math.max(0, ...map.values())));
       }
       await this.s.transaction(async (t) => {
-        const until = Math.max(u.until, (await t.get<number>(u.key)) ?? 0);
-        await t.put(u.key, until);
-        await t.put("limit:" + pad(until) + ":" + u.key, until);
+        const prior=(await t.get<number>(u.key))??0;
+        const until=Math.max(u.until,prior);
+        if(until===prior){await wake(t,until);return;}
+        if(prior)await t.delete("limit:"+pad(prior)+":"+u.key);
+        await t.put({[u.key]:until,["limit:"+pad(until)+":"+u.key]:until});
         await wake(t, until);
       });
       return reply();
@@ -304,14 +316,14 @@ export class Actor extends DurableObject<Env> {
       now = Date.now();
     const limits = await s.list<number>({ prefix: "limit:", limit: 32 });
     if (limits.size) {
-      for (const [k, v] of limits) {
-        if (v > now) break;
-        const scope = k.slice(23);
-        await s.transaction(async (t) => {
-          if ((await t.get(scope)) === v) await t.delete(scope);
-          await t.delete(k);
-        });
-      }
+      await s.transaction(async t=>{
+        const due=[...limits].filter(([,v])=>v<=now);
+        const keys=due.map(([k])=>k.slice(23));
+        if(!keys.length)return;
+        const current=await t.get<number>(keys);
+        const remove=due.flatMap(([k,v])=>current.get(k.slice(23))===v?[k,k.slice(23)]:[k]);
+        await t.delete(remove);
+      });
       const next = await first(s, "limit:");
       if (next) await wake(s, Number(next[0].slice(6, 22)));
       return;
@@ -446,8 +458,13 @@ export class Actor extends DurableObject<Env> {
 
 // A bounded, due-ordered queue per shard. A separate receipt key survives
 // deadline moves and prevents competing webhook deliveries from enqueuing twice.
-// Six normal join jobs model at most 42 external calls.
-const JOIN_ALARM_BATCH = 6;
+// Six fresh jobs per alarm; checkpointed jobs may cost fewer subrequests.
+const JOIN_ALARM_BATCH = 8;
+function joinCost(j:Job) {
+  const gate=j.gate?1:0;
+  if(("account" in j.steps && !j.steps.account) || j.steps.welcome)return 1+gate;
+  return (j.steps.approve?6:8)+gate;
+}
 const ready = (j: Job) => "due:" + pad(j.due) + ":" + pad(j.id);
 export class Join extends DurableObject<Env> {
   async fetch(r: Request) {
@@ -502,11 +519,27 @@ export class Join extends DurableObject<Env> {
         end: "due:" + pad(now + 1),
         limit: JOIN_ALARM_BATCH,
       });
-      // Wait for every in-flight mutation before propagating a storage error.
-      const settled = await Promise.allSettled(
-        [...pending].map(([k, j]) => this.process(k, j)),
-      );
-      if (settled.some((v) => v.status === "rejected")) throw Error();
+      let budget=48;
+      const selected:[string,Job][]=[];
+      for(const entry of pending){
+        const cost=joinCost(entry[1]);
+        if(cost>budget)break;
+        selected.push(entry);budget-=cost;
+      }
+      const gate=new GateBatch(this.env),completed=new Map<string,Job>();
+      // Keep each intent/result checkpoint; combine safe final SQL cleanup.
+      const settled=await Promise.allSettled(selected.map(([k,j])=>this.process(k,j,gate,completed)));
+      if(completed.size){
+        const ids=[...completed.values()].map(j=>j.id);
+        await this.env.DB.prepare("DELETE FROM effects WHERE id IN ("+ids.map(()=>"?").join(",")+")").bind(...ids).run();
+        const until=Date.now()+ttl;
+        await s.transaction(async t=>{
+          const size=(await t.get<number>("size"))??completed.size;
+          await t.delete([...completed.keys()]);
+          await t.put({size:Math.max(0,size-completed.size),...Object.fromEntries(ids.map(id=>["gc:"+pad(until)+":"+id,id]))});
+        });
+      }
+      if(settled.some(v=>v.status==="rejected"))throw Error();
       const expired = await s.list<number>({
         prefix: "gc:",
         end: "gc:" + pad(now + 1),
@@ -530,13 +563,14 @@ export class Join extends DurableObject<Env> {
       await wake(s, Date.now() + 5000);
     }
   }
-  async process(key: string, j: Job) {
+  async process(key: string, j: Job, gate?:GateBatch, completed?:Map<string,Job>) {
     const s = this.ctx.storage,
-      x = new Journal(this.env, s, key, j);
+      x = new Journal(this.env, s, key, j,gate);
     try {
       await x.publish();
       if (j.due > Date.now()) throw new Pause(j.due);
       await join(x);
+      if(completed){completed.set(key,j);return;}
       await this.env.DB.prepare("DELETE FROM effects WHERE id=?")
         .bind(j.id)
         .run();

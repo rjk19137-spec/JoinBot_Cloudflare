@@ -52,7 +52,7 @@ const prompts: Data = {
 };
 export async function handle(x: Journal, previous: Data): Promise<Result> {
   const { j, s } = x,
-    e = await withBotInfo(x.e),
+    e = x.e,
     uid = j.uid,
     q = j.update.callback_query,
     m = j.update.message ?? q?.message ?? {},
@@ -174,10 +174,10 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
       }
       await answer();
       const info = data === "about:open",
-        p = post(e, c, u, m.chat, info ? "about" : "start", m);
+        p = post(await withBotInfo(e), c, u, m.chat, info ? "about" : "start", m);
       let r = await call("public", p.method, p.payload);
       if (r.replace) {
-        const fresh = post(e, c, u, m.chat, info ? "about" : "start");
+        const fresh = post(await withBotInfo(e), c, u, m.chat, info ? "about" : "start");
         r = await call("publicNew", fresh.method, fresh.payload);
         if (r.mid) {
           await cleanup(ui.mid);
@@ -209,7 +209,7 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
       return show(a);
     if (a === "preview") {
       if (!c.join) return warn("No join message has been saved yet.");
-      const p = post(e, c, u, m.chat, "join"),
+      const p = post(await withBotInfo(e), c, u, m.chat, "join"),
         r = await call("preview", p.method, p.payload);
       if (r.mid) {
         await cleanup(ui.preview);
@@ -250,7 +250,7 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
     let r: Data;
     switch (command) {
       case "/start": {
-        const p = post(e, c, u, m.chat, "start");
+        const p = post(await withBotInfo(e), c, u, m.chat, "start");
         r = await call("start", p.method, p.payload);
         await x.effect("start");
         next.public = "about:open";

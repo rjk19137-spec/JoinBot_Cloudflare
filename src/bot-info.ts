@@ -73,8 +73,9 @@ export async function refreshInfo(s: DurableObjectStorage, e: Env) {
 export async function readBotInfo(e: Env) {
   const row = await e.DB.prepare("SELECT doc,updated_at FROM bot_info WHERE id=1").first<{doc:string;updated_at:number}>();
   if (!row) return null;
-  const data = JSON.parse(row.doc);
-  if (String(data.id) !== e.BOT_TOKEN.split(":")[0] || !data.username || !data.first_name) return null;
+  let data:Data;
+  try{data=JSON.parse(row.doc);}catch{return null;}
+  if (!data || String(data.id) !== e.BOT_TOKEN.split(":")[0] || !data.username || !data.first_name) return null;
   return {data,updated_at:row.updated_at};
 }
 // Only active work reads the cache. No polling or startup request on redeploy.
