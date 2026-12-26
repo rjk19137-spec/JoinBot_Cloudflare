@@ -1,14 +1,46 @@
 import type { Data, Env } from "./ui";
-import {telegramRequest,messageId,rateGate,type GateQuery,type GateUpdate,type TelegramReply} from "./telegram";
+import {
+  telegramRequest,
+  messageId,
+  rateGate,
+  type GateQuery,
+  type GateUpdate,
+  type TelegramReply,
+} from "./telegram";
 export class Pause extends Error {
-  constructor(public until: number) {super("Waiting for durable deadline");this.name="Pause";}
+  constructor(public until: number) {
+    super("Waiting for durable deadline");
+    this.name = "Pause";
+  }
 }
-export class Review extends Error {constructor(){super("Operation requires review");this.name="Review";}}
+export class Review extends Error {
+  constructor() {
+    super("Operation requires review");
+    this.name = "Review";
+  }
+}
 // Durable commit may have succeeded despite a lost acknowledgment. Reload the
 // persisted job; never overwrite it with the pre-commit in-memory snapshot.
-export class CheckpointUncertain extends Error {constructor(){super("Reload durable checkpoint");this.name="CheckpointUncertain";}}
-export type MutationReceipt={ok?:boolean;mid?:number;unknown?:boolean;replace?:boolean};
-export type Flight={key:string;method:string;chat?:string|number;user?:number;message?:number;time?:number};
+export class CheckpointUncertain extends Error {
+  constructor() {
+    super("Reload durable checkpoint");
+    this.name = "CheckpointUncertain";
+  }
+}
+export type MutationReceipt = {
+  ok?: boolean;
+  mid?: number;
+  unknown?: boolean;
+  replace?: boolean;
+};
+export type Flight = {
+  key: string;
+  method: string;
+  chat?: string | number;
+  user?: number;
+  message?: number;
+  time?: number;
+};
 export type Job = {
   id: number;
   uid: number;
@@ -21,7 +53,7 @@ export type Job = {
   gate?: GateUpdate;
   failures?: number;
 };
-export function scopes(method: string, chat?: string|number) {
+export function scopes(method: string, chat?: string | number) {
   const keys = ["bot", method];
   if (/^(send|copy|editMessage|pin)/.test(method)) keys.push("messages");
   if (chat) keys.push("chat:" + chat);
@@ -64,25 +96,39 @@ export function refusal(
 }
 // Coalesce checks arriving in the same microtask. No cached permits or timers.
 export class GateBatch {
-  private pending: {keys:string[]; resolve:(v:number)=>void; reject:(e:unknown)=>void}[] = [];
+  private pending: {
+    keys: string[];
+    resolve: (v: number) => void;
+    reject: (e: unknown) => void;
+  }[] = [];
   constructor(private e: Env) {}
-  check(keys:string[]):Promise<number> {
-    return new Promise((resolve,reject)=>{
-      this.pending.push({keys,resolve,reject});
-      if(this.pending.length===1) queueMicrotask(()=>void this.flush());
+  check(keys: string[]): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.pending.push({ keys, resolve, reject });
+      if (this.pending.length === 1) queueMicrotask(() => void this.flush());
     });
   }
   private async flush() {
-    const batch=this.pending.splice(0,8);
-    if(this.pending.length)queueMicrotask(()=>void this.flush());
+    const batch = this.pending.splice(0, 8);
+    if (this.pending.length) queueMicrotask(() => void this.flush());
     try {
-      const stub=this.e.ACTORS.getByName("limits");
-      const r=await stub.fetch("https://internal/limits",{method:"POST",body:JSON.stringify({checks:batch.map(x=>x.keys)})});
-      if(!r.ok)throw Error("Rate gate unavailable");
-      const values=await r.json<number[]>();
-      if(!Array.isArray(values)||values.length!==batch.length||values.some(v=>!Number.isFinite(v)||v<0))throw Error("Invalid rate gate result");
-      batch.forEach((x,i)=>x.resolve(values[i]));
-    } catch(err){batch.forEach(x=>x.reject(err));}
+      const stub = this.e.ACTORS.getByName("limits");
+      const r = await stub.fetch("https://internal/limits", {
+        method: "POST",
+        body: JSON.stringify({ checks: batch.map((x) => x.keys) }),
+      });
+      if (!r.ok) throw Error("Rate gate unavailable");
+      const values = await r.json<number[]>();
+      if (
+        !Array.isArray(values) ||
+        values.length !== batch.length ||
+        values.some((v) => !Number.isFinite(v) || v < 0)
+      )
+        throw Error("Invalid rate gate result");
+      batch.forEach((x, i) => x.resolve(values[i]));
+    } catch (err) {
+      batch.forEach((x) => x.reject(err));
+    }
   }
 }
 export class Journal {
@@ -116,8 +162,13 @@ export class Journal {
   async effect(kind: string, doc?: Data, rev?: number) {
     return this.once("effect", async () => {
       const db = this.e.DB;
-      if(kind!=="save"){
-        await db.prepare("INSERT OR IGNORE INTO effects(id,kind,uid,patch,expected) VALUES(?,?,?,?,?)").bind(this.j.id,kind,String(this.j.uid),null,null).run();
+      if (kind !== "save") {
+        await db
+          .prepare(
+            "INSERT OR IGNORE INTO effects(id,kind,uid,patch,expected) VALUES(?,?,?,?,?)",
+          )
+          .bind(this.j.id, kind, String(this.j.uid), null, null)
+          .run();
         return true;
       }
       const [_, r] = await db.batch<Data>([
@@ -137,9 +188,9 @@ export class Journal {
       return r.results[0]?.applied === 1;
     });
   }
-  async gate(data: GateQuery|GateUpdate) {
-    if(this.batch && "keys" in data)return this.batch.check(data.keys);
-    return rateGate(this.e,data);
+  async gate(data: GateQuery | GateUpdate) {
+    if (this.batch && "keys" in data) return this.batch.check(data.keys);
+    return rateGate(this.e, data);
   }
   async publish() {
     if (this.j.gate) {
@@ -158,7 +209,10 @@ export class Journal {
     if (++this.calls > 8) throw new Pause(Date.now());
     const due = await this.gate({ keys: scopes(method, p.chat_id) });
     if (due > Date.now()) throw new Pause(due);
-    if ((this.key === "broadcast" || this.key.startsWith("broadcast-item:")) && (await cancelled(this.s, j)))
+    if (
+      (this.key === "broadcast" || this.key.startsWith("broadcast-item:")) &&
+      (await cancelled(this.s, j))
+    )
       throw new Pause(Date.now());
     j.flight = {
       key,
@@ -169,11 +223,11 @@ export class Journal {
       time: Date.now(),
     };
     await this.save();
-    let r:TelegramReply,header:string|null;
+    let r: TelegramReply, header: string | null;
     try {
-      ({reply:r,header}=await telegramRequest(this.e,method,p));
+      ({ reply: r, header } = await telegramRequest(this.e, method, p));
     } catch {
-      console.warn("Telegram operation outcome uncertain", {method});
+      console.warn("Telegram operation outcome uncertain", { method });
       return this.record(key, { unknown: true });
     }
     const gate = !r.ok && refusal(r, method, p, Date.now(), header);
@@ -186,20 +240,24 @@ export class Journal {
       throw new Pause(gate.until);
     }
     const description = String(r.description || "");
-    if(!r.ok) console.warn("Telegram operation rejected", {method,code:Number.isSafeInteger(r.error_code)?r.error_code:0});
+    if (!r.ok)
+      console.warn("Telegram operation rejected", {
+        method,
+        code: Number.isSafeInteger(r.error_code) ? r.error_code : 0,
+      });
     if (
       !r.ok &&
       /message is not modified/i.test(description) &&
       method.startsWith("edit")
     )
       return this.record(key, { ok: true, mid: p.message_id });
-    if (!r.ok && ![400, 403].includes(r.error_code??0))
+    if (!r.ok && ![400, 403].includes(r.error_code ?? 0))
       return this.record(key, { unknown: true });
     const mid = messageId(r.result);
     if (
       r.ok &&
       (/^(send|copy)/.test(method)
-        ? mid===undefined
+        ? mid === undefined
         : !method.startsWith("edit") && r.result !== true)
     )
       return this.record(key, { unknown: true });
@@ -214,10 +272,12 @@ export class Journal {
     });
   }
   async record(key: string, result: MutationReceipt) {
-    const records:Record<string,unknown>={};
+    const records: Record<string, unknown> = {};
     if (result.unknown) {
       this.j.review = this.j.flight;
-      const suffix=this.key.startsWith("broadcast-item:") ? this.key.split(":").at(-1)+":"+key : key;
+      const suffix = this.key.startsWith("broadcast-item:")
+        ? this.key.split(":").at(-1) + ":" + key
+        : key;
       records["review:" + this.j.id + ":" + suffix] = {
         ...this.j.flight,
         id: this.j.id,
@@ -227,7 +287,7 @@ export class Journal {
     }
     delete this.j.flight;
     this.j.steps[key] = result;
-    await this.s.put({...records,[this.key]:this.j});
+    await this.s.put({ ...records, [this.key]: this.j });
     return result;
   }
 }

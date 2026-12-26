@@ -13,10 +13,14 @@ export interface Env {
   BOT_DISPLAY_NAME: string;
   DEFAULT_PHOTO_ID?: string;
 }
-let ownerCache:{source:string;ids:Set<string>}|undefined;
-export const owner=(e:Env,id:number)=>{
-  if(typeof e.OWNER_IDS!=="string")return false;
-  if(!ownerCache||ownerCache.source!==e.OWNER_IDS)ownerCache={source:e.OWNER_IDS,ids:new Set(e.OWNER_IDS.split(/[,;\s]+/).filter(Boolean))};
+let ownerCache: { source: string; ids: Set<string> } | undefined;
+export const owner = (e: Env, id: number) => {
+  if (typeof e.OWNER_IDS !== "string") return false;
+  if (!ownerCache || ownerCache.source !== e.OWNER_IDS)
+    ownerCache = {
+      source: e.OWNER_IDS,
+      ids: new Set(e.OWNER_IDS.split(/[,;\s]+/).filter(Boolean)),
+    };
   return ownerCache.ids.has(String(id));
 };
 export const cmd = (m: Data) =>
@@ -48,7 +52,9 @@ export function render(
 ) {
   const name =
     [user.first_name, user.last_name].filter(Boolean).join(" ") || "there";
-  const url = e.BOT_USERNAME ? "https://t.me/" + e.BOT_USERNAME.replace(/^@/, "") : undefined;
+  const url = e.BOT_USERNAME
+    ? "https://t.me/" + e.BOT_USERNAME.replace(/^@/, "")
+    : undefined;
   const values: Data = {
     mention: name,
     user_name: name,
@@ -62,7 +68,11 @@ export function render(
   const text = source.replace(
     /\{(mention|user_name|bot_name|bot_mention|chat)\}/g,
     (raw, key, i) => {
-      if ((key==="bot_name"||key==="bot_mention") && (!e.BOT_DISPLAY_NAME || (key==="bot_mention"&&!url)))throw Error("Bot identity unavailable");
+      if (
+        (key === "bot_name" || key === "bot_mention") &&
+        (!e.BOT_DISPLAY_NAME || (key === "bot_mention" && !url))
+      )
+        throw Error("Bot identity unavailable");
       const v = values[key],
         link =
           key === "mention"
@@ -167,7 +177,8 @@ export function post(
   const d = join ? c.join : c.caption;
   const file = join
     ? d
-    : (c.media ?? (e.DEFAULT_PHOTO_ID ? { kind: "photo", file: e.DEFAULT_PHOTO_ID } : {}));
+    : (c.media ??
+      (e.DEFAULT_PHOTO_ID ? { kind: "photo", file: e.DEFAULT_PHOTO_ID } : {}));
   const k = edit ? Object.keys(media).find((k) => edit[k]) : file.kind;
   const html = info || !d;
   const r = render(

@@ -5,10 +5,17 @@ import { DatabaseSync } from "node:sqlite";
 import { menus, registration } from "../scripts/telegram.mjs";
 // Exercise the exact dry-run code with a controlled clock and faulting storage.
 // The independent workerd suite uses the unmodified bundle and actual bindings.
-const source = readFileSync("dist/index.js", "utf8").replace(
-  'import { DurableObject } from "cloudflare:workers";',
-  "class DurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} }",
-);
+const aliases = new Set();
+const source =
+  "class TestDurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} }\n" +
+  readFileSync("dist/index.js", "utf8").replace(
+    /import\s*\{\s*DurableObject(?:\s+as\s+(\w+))?\s*\}\s*from\s*["']cloudflare:workers["'];?/g,
+    (_, alias = "DurableObject") => {
+      if (aliases.has(alias)) return "";
+      aliases.add(alias);
+      return `const ${alias} = TestDurableObject;`;
+    },
+  );
 const {
   Actor,
   Join,
@@ -145,11 +152,14 @@ function fixture(t) {
             return { results: st.all(...args) };
           },
           async first(k) {
-            const mutates=/^INSERT\b/i.test(sql.trim());
-            if(mutates&&control.disk)throw Error("disk");
-            const r=st.get(...args);
-            if(mutates&&control.lost){control.lost=false;throw Error("lost ack");}
-            return k?r?.[k]:r;
+            const mutates = /^INSERT\b/i.test(sql.trim());
+            if (mutates && control.disk) throw Error("disk");
+            const r = st.get(...args);
+            if (mutates && control.lost) {
+              control.lost = false;
+              throw Error("lost ack");
+            }
+            return k ? r?.[k] : r;
           },
         };
       },
@@ -716,344 +726,633 @@ test("join alarm failure does not postpone an earlier scheduled wake", async (t)
   t.mock.method(Date, "now", () => 1000);
   await actor().fetch(request(event()));
   const j = actor();
-  j.process = async () => { await s.setAlarm(1100); throw Error("storage"); };
+  j.process = async () => {
+    await s.setAlarm(1100);
+    throw Error("storage");
+  };
   await j.alarm();
   assert.equal(s.at, 1100);
 });
 
 test("daily identity refresh is persisted and duplicate same-day triggers do not call Telegram", async (t) => {
-  const {actor,fire,control,calls,db}=fixture(t);
-  const now=Date.UTC(2026,11,26,18,30);
-  t.mock.method(Date,"now",()=>now);
-  control.fn=(method)=>method==="getMe"?{ok:true,result:{id:1,is_bot:true,first_name:"Updated",username:"updated_bot"}}:undefined;
-  const trigger=()=>actor(Actor).fetch(new Request("https://internal/info",{method:"POST",body:JSON.stringify({time:now})}));
-  await trigger(); await trigger(); await fire(Actor);
-  assert.equal(calls.filter(c=>c.method==="getMe").length,1);
-  assert.equal(JSON.parse(db.prepare("SELECT doc FROM bot_info WHERE id=1").get().doc).username,"updated_bot");
-  await trigger(); await fire(Actor);
-  assert.equal(calls.filter(c=>c.method==="getMe").length,1);
+  const { actor, fire, control, calls, db } = fixture(t);
+  const now = Date.UTC(2026, 11, 26, 18, 30);
+  t.mock.method(Date, "now", () => now);
+  control.fn = (method) =>
+    method === "getMe"
+      ? {
+          ok: true,
+          result: {
+            id: 1,
+            is_bot: true,
+            first_name: "Updated",
+            username: "updated_bot",
+          },
+        }
+      : undefined;
+  const trigger = () =>
+    actor(Actor).fetch(
+      new Request("https://internal/info", {
+        method: "POST",
+        body: JSON.stringify({ time: now }),
+      }),
+    );
+  await trigger();
+  await trigger();
+  await fire(Actor);
+  assert.equal(calls.filter((c) => c.method === "getMe").length, 1);
+  assert.equal(
+    JSON.parse(db.prepare("SELECT doc FROM bot_info WHERE id=1").get().doc)
+      .username,
+    "updated_bot",
+  );
+  await trigger();
+  await fire(Actor);
+  assert.equal(calls.filter((c) => c.method === "getMe").length, 1);
 });
 
 test("no default photo still renders a valid start message", () => {
-  const p=post({BOT_USERNAME:"test_bot",BOT_DISPLAY_NAME:"Test"}, {}, {id:11,first_name:"A"}, {id:11,type:"private"}, "start");
-  assert.equal(p.method,"sendMessage"); assert.ok(p.payload.text); assert.equal(p.payload.photo,undefined);
+  const p = post(
+    { BOT_USERNAME: "test_bot", BOT_DISPLAY_NAME: "Test" },
+    {},
+    { id: 11, first_name: "A" },
+    { id: 11, type: "private" },
+    "start",
+  );
+  assert.equal(p.method, "sendMessage");
+  assert.ok(p.payload.text);
+  assert.equal(p.payload.photo, undefined);
 });
 
 test("first command bootstraps bot identity without a photo and a cold actor reuses D1", async (t) => {
-  const {actor,fire,control,calls,db,e}=fixture(t);
-  delete e.BOT_USERNAME; delete e.BOT_DISPLAY_NAME; delete e.DEFAULT_PHOTO_ID;
-  const infoStore=new Store(), infoActor=new Actor({storage:infoStore},e);
-  const get=e.ACTORS.getByName;
-  e.ACTORS.getByName=(name)=>name==="bot-info"?{fetch:(url,init)=>infoActor.fetch(new Request(url,init))}:get(name);
-  control.fn=(method)=>method==="getMe"?{ok:true,result:{id:1,is_bot:true,first_name:"New Bot",username:"new_bot"}}:undefined;
-  await actor(Actor).fetch(request(message(1,"/start"))); await fire(Actor);
-  assert.equal(calls.filter(c=>c.method==="getMe").length,1);
-  assert.ok(calls.some(c=>c.method==="sendMessage"));
-  assert.equal(JSON.parse(db.prepare("SELECT doc FROM bot_info WHERE id=1").get().doc).username,"new_bot");
-  const cold=new Actor({storage:infoStore},e);
-  const initialized=await cold.fetch(new Request("https://internal/info-init",{method:"POST",body:"{}"}));
-  assert.equal(initialized.status,200);
-  assert.equal(calls.filter(c=>c.method==="getMe").length,1);
+  const { actor, fire, control, calls, db, e } = fixture(t);
+  delete e.BOT_USERNAME;
+  delete e.BOT_DISPLAY_NAME;
+  delete e.DEFAULT_PHOTO_ID;
+  const infoStore = new Store(),
+    infoActor = new Actor({ storage: infoStore }, e);
+  const get = e.ACTORS.getByName;
+  e.ACTORS.getByName = (name) =>
+    name === "bot-info"
+      ? { fetch: (url, init) => infoActor.fetch(new Request(url, init)) }
+      : get(name);
+  control.fn = (method) =>
+    method === "getMe"
+      ? {
+          ok: true,
+          result: {
+            id: 1,
+            is_bot: true,
+            first_name: "New Bot",
+            username: "new_bot",
+          },
+        }
+      : undefined;
+  await actor(Actor).fetch(request(message(1, "/start")));
+  await fire(Actor);
+  assert.equal(calls.filter((c) => c.method === "getMe").length, 1);
+  assert.ok(calls.some((c) => c.method === "sendMessage"));
+  assert.equal(
+    JSON.parse(db.prepare("SELECT doc FROM bot_info WHERE id=1").get().doc)
+      .username,
+    "new_bot",
+  );
+  const cold = new Actor({ storage: infoStore }, e);
+  const initialized = await cold.fetch(
+    new Request("https://internal/info-init", { method: "POST", body: "{}" }),
+  );
+  assert.equal(initialized.status, 200);
+  assert.equal(calls.filter((c) => c.method === "getMe").length, 1);
 });
 
 test("one-time webhook activation checks existing URL, preserves pending updates and verifies registration", async (t) => {
-  const {actor,fire,control,calls,db,e}=fixture(t);
-  e.WEBHOOK_SECRET="a".repeat(64);
-  const target="https://joinbot.wake33029.workers.dev/telegram";
-  const get=e.ACTORS.getByName;
-  e.ACTORS.getByName=(name)=>name==="bot-info"?{fetch:async()=>Response.json({})}:get(name);
-  let registered=false;
-  const menusByScope=new Map();
-  control.fn=(method,p)=>{
-    if(method==="setMyCommands"){menusByScope.set(JSON.stringify(p.scope),p.commands);return {ok:true,result:true};}
-    if(method==="getMyCommands")return {ok:true,result:menusByScope.get(JSON.stringify(p.scope))??[]};
-    if(method==="getWebhookInfo")return {ok:true,result:{url:registered?target:""}};
-    if(method==="setWebhook"){
-      assert.equal(p.url,target);
-      assert.equal(p.secret_token,e.WEBHOOK_SECRET);
-      assert.equal(p.drop_pending_updates,false);
-      assert.deepEqual(p.allowed_updates,["chat_join_request","message","callback_query"]);
-      registered=true;
-      return {ok:true,result:true};
+  const { actor, fire, control, calls, db, e } = fixture(t);
+  e.WEBHOOK_SECRET = "a".repeat(64);
+  const target = "https://joinbot.wake33029.workers.dev/telegram";
+  const get = e.ACTORS.getByName;
+  e.ACTORS.getByName = (name) =>
+    name === "bot-info" ? { fetch: async () => Response.json({}) } : get(name);
+  let registered = false;
+  const menusByScope = new Map();
+  control.fn = (method, p) => {
+    if (method === "setMyCommands") {
+      menusByScope.set(JSON.stringify(p.scope), p.commands);
+      return { ok: true, result: true };
+    }
+    if (method === "getMyCommands")
+      return {
+        ok: true,
+        result: menusByScope.get(JSON.stringify(p.scope)) ?? [],
+      };
+    if (method === "getWebhookInfo")
+      return { ok: true, result: { url: registered ? target : "" } };
+    if (method === "setWebhook") {
+      assert.equal(p.url, target);
+      assert.equal(p.secret_token, e.WEBHOOK_SECRET);
+      assert.equal(p.drop_pending_updates, false);
+      assert.deepEqual(p.allowed_updates, [
+        "chat_join_request",
+        "message",
+        "callback_query",
+      ]);
+      registered = true;
+      return { ok: true, result: true };
     }
   };
-  const trigger=()=>actor(Actor).fetch(new Request("https://internal/activation",{method:"POST",body:"{}"}));
+  const trigger = () =>
+    actor(Actor).fetch(
+      new Request("https://internal/activation", {
+        method: "POST",
+        body: "{}",
+      }),
+    );
   await trigger();
-  for(let i=0;i<4;i++)await fire(Actor);
-  assert.deepEqual(calls.map(c=>c.method),["getWebhookInfo","setWebhook","getWebhookInfo"]);
-  assert.equal(db.prepare("SELECT status FROM bot_activation WHERE id=1").get().status,"registered");
+  for (let i = 0; i < 4; i++) await fire(Actor);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["getWebhookInfo", "setWebhook", "getWebhookInfo"],
+  );
+  assert.equal(
+    db.prepare("SELECT status FROM bot_activation WHERE id=1").get().status,
+    "registered",
+  );
   await trigger();
-  for(let i=0;i<7;i++)await fire(Actor);
-  assert.equal(calls.filter(c=>c.method==="setMyCommands").length,3);
-  assert.equal(calls.filter(c=>c.method==="getMyCommands").length,3);
-  assert.deepEqual(JSON.parse(db.prepare("SELECT doc FROM bot_menu WHERE id=1").get().doc),{default:"verified",11:"verified",22:"verified"});
-  await trigger();await fire(Actor);
-  assert.equal(calls.length,9);
+  for (let i = 0; i < 7; i++) await fire(Actor);
+  assert.equal(calls.filter((c) => c.method === "setMyCommands").length, 3);
+  assert.equal(calls.filter((c) => c.method === "getMyCommands").length, 3);
+  assert.deepEqual(
+    JSON.parse(db.prepare("SELECT doc FROM bot_menu WHERE id=1").get().doc),
+    { default: "verified", 11: "verified", 22: "verified" },
+  );
+  await trigger();
+  await fire(Actor);
+  assert.equal(calls.length, 9);
 });
-test("activation never replaces an unrelated webhook", async(t)=>{
-  const {actor,fire,control,calls,db,e}=fixture(t);
-  e.WEBHOOK_SECRET="a".repeat(64);
-  const get=e.ACTORS.getByName;
-  e.ACTORS.getByName=(name)=>name==="bot-info"?{fetch:async()=>Response.json({})}:get(name);
-  control.fn=(method)=>method==="getWebhookInfo"?{ok:true,result:{url:"https://example.invalid/other"}}:undefined;
-  await actor(Actor).fetch(new Request("https://internal/activation",{method:"POST",body:"{}"}));
-  await fire(Actor);await fire(Actor);
-  assert.deepEqual(calls.map(c=>c.method),["getWebhookInfo"]);
-  assert.equal(db.prepare("SELECT status FROM bot_activation WHERE id=1").get().status,"different_existing_webhook_preserved");
+test("activation never replaces an unrelated webhook", async (t) => {
+  const { actor, fire, control, calls, db, e } = fixture(t);
+  e.WEBHOOK_SECRET = "a".repeat(64);
+  const get = e.ACTORS.getByName;
+  e.ACTORS.getByName = (name) =>
+    name === "bot-info" ? { fetch: async () => Response.json({}) } : get(name);
+  control.fn = (method) =>
+    method === "getWebhookInfo"
+      ? { ok: true, result: { url: "https://example.invalid/other" } }
+      : undefined;
+  await actor(Actor).fetch(
+    new Request("https://internal/activation", { method: "POST", body: "{}" }),
+  );
+  await fire(Actor);
+  await fire(Actor);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["getWebhookInfo"],
+  );
+  assert.equal(
+    db.prepare("SELECT status FROM bot_activation WHERE id=1").get().status,
+    "different_existing_webhook_preserved",
+  );
 });
 
-test("parallel broadcast overlaps up to four independent recipients, preserves copy then pin",async(t)=>{
-  const f=fixture(t),j=batch(f,8);
-  j.update.parallel=true;
-  let active=0,peak=0;
-  f.control.fn=async(method,p)=>{
-    if(!["copyMessage","pinChatMessage"].includes(method))return;
-    active++;peak=Math.max(peak,active);
-    await new Promise(r=>setTimeout(r,2));
+test("parallel broadcast overlaps up to four independent recipients, preserves copy then pin", async (t) => {
+  const f = fixture(t),
+    j = batch(f, 8);
+  j.update.parallel = true;
+  let active = 0,
+    peak = 0;
+  f.control.fn = async (method, p) => {
+    if (!["copyMessage", "pinChatMessage"].includes(method)) return;
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, 2));
     active--;
-    return {ok:true,result:method==="copyMessage"?{message_id:100+Number(p.chat_id)}:true};
+    return {
+      ok: true,
+      result:
+        method === "copyMessage"
+          ? { message_id: 100 + Number(p.chat_id) }
+          : true,
+    };
   };
-  await f.s.put("broadcast",j);
-  for(let i=0;i<8&&await f.s.get("broadcast");i++)await f.fire(Actor);
-  assert.ok(peak>1&&peak<=4);
-  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,8);
-  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage").length,8);
-  for(const c of f.calls.filter(c=>c.method==="pinChatMessage"))assert.equal(c.p.message_id,100+Number(c.p.chat_id));
-  assert.equal((await f.s.get("last")).delivered,8);
-  assert.equal((await f.s.get("last")).pinned,8);
-  assert.equal((await f.s.list({prefix:"broadcast-item:",limit:99})).size,0);
+  await f.s.put("broadcast", j);
+  for (let i = 0; i < 8 && (await f.s.get("broadcast")); i++)
+    await f.fire(Actor);
+  assert.ok(peak > 1 && peak <= 4);
+  assert.equal(f.calls.filter((c) => c.method === "copyMessage").length, 8);
+  assert.equal(f.calls.filter((c) => c.method === "pinChatMessage").length, 8);
+  for (const c of f.calls.filter((c) => c.method === "pinChatMessage"))
+    assert.equal(c.p.message_id, 100 + Number(c.p.chat_id));
+  assert.equal((await f.s.get("last")).delivered, 8);
+  assert.equal((await f.s.get("last")).pinned, 8);
+  assert.equal(
+    (await f.s.list({ prefix: "broadcast-item:", limit: 99 })).size,
+    0,
+  );
 });
-test("parallel broadcast persists recipient FloodWait and does not repeat confirmed copies",async(t)=>{
-  const f=fixture(t),j=batch(f,4);
-  j.update.parallel=true;
-  let now=Date.now(),rejected=false;
-  t.mock.method(Date,"now",()=>now);
-  f.control.fn=(m,p)=>{
-    if(m==="pinChatMessage"&&p.chat_id==="2"&&!rejected){rejected=true;return {...wait(60),scope:"chat"};}
-  };
-  await f.s.put("broadcast",j);
-  await f.fire(Actor);
-  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,4);
-  assert.equal((await f.s.get("broadcast")).due,now+60000);
-  now+=59999;await f.fire(Actor);
-  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage"&&c.p.chat_id==="2").length,1);
-  now++;for(let i=0;i<5&&await f.s.get("broadcast");i++)await f.fire(Actor);
-  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,4);
-  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage"&&c.p.chat_id==="2").length,2);
-  assert.equal((await f.s.get("last")).pinned,4);
-});
-test("parallel broadcast cancellation retains successful copies and never resumes pending pin",async(t)=>{
-  const f=fixture(t),j=batch(f,4);
-  j.update.parallel=true;
-  f.control.fn=(m,p)=>m==="pinChatMessage"&&p.chat_id==="2"?{...wait(60),scope:"chat"}:undefined;
-  await f.s.put("broadcast",j);
-  await f.fire(Actor);
-  await f.actor(Actor).fetch(request(message(2,"/cancel")));
-  const before=f.calls.filter(c=>c.method==="pinChatMessage").length;
-  await f.fire(Actor);
-  await f.fire(Actor);
-  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage").length,before);
-  assert.equal((await f.s.get("last")).state,"cancelled");
-  assert.equal((await f.s.get("last")).delivered,4);
-});
-test("parallel ambiguous recipient remains in review without replay",async(t)=>{
-  const f=fixture(t),j=batch(f,4);
-  j.update.parallel=true;
-  const base=globalThis.fetch;
-  t.mock.method(globalThis,"fetch",async(url,init)=>{
-    if(url.endsWith("/copyMessage")&&JSON.parse(init.body).chat_id==="2")throw Error("lost ACK");
-    return base(url,init);
-  });
-  await f.s.put("broadcast",j);
-  await f.fire(Actor);
-  const saved=await f.s.get("broadcast");
-  assert.equal(saved.update.state,"review");
-  assert.equal(saved.update.reported,true);
-  assert.ok(await f.s.get("review:1:2:copy"));
-  const count=f.calls.length;await f.fire(Actor);
-  assert.equal(f.calls.length,count);
-});
-
-test("failed owner menu reconciles on owner contact and leaves verified scopes unchanged",async(t)=>{
-  const f=fixture(t);
-  await f.s.put("activation:done","registered");
-  const menus=new Map();
-  let fail=true;
-  f.control.fn=(method,p)=>{
-    const key=JSON.stringify(p.scope);
-    if(method==="setMyCommands"){
-      if(p.scope.chat_id===22&&fail)return {ok:false,error_code:400};
-      menus.set(key,p.commands);return {ok:true,result:true};
+test("parallel broadcast persists recipient FloodWait and does not repeat confirmed copies", async (t) => {
+  const f = fixture(t),
+    j = batch(f, 4);
+  j.update.parallel = true;
+  let now = Date.now(),
+    rejected = false;
+  t.mock.method(Date, "now", () => now);
+  f.control.fn = (m, p) => {
+    if (m === "pinChatMessage" && p.chat_id === "2" && !rejected) {
+      rejected = true;
+      return { ...wait(60), scope: "chat" };
     }
-    if(method==="getMyCommands")return {ok:true,result:menus.get(key)??[]};
-    if(method==="deleteMyCommands"){menus.delete(key);return {ok:true,result:true};}
   };
-  const trigger=owner=>f.actor(Actor).fetch(new Request("https://internal/activation",{method:"POST",body:JSON.stringify({owner})}));
-  await trigger("11");for(let i=0;i<8;i++)await f.fire(Actor);
-  assert.equal(JSON.parse(f.db.prepare("SELECT doc FROM bot_menu").get().doc)["22"],"rejected_400");
-  assert.equal(await f.s.get("menu:done"),false);
-  const first=f.calls.length;
-  await trigger("11");await f.fire(Actor);
-  assert.equal(f.calls.length,first);
-  fail=false;await trigger("22");for(let i=0;i<4;i++)await f.fire(Actor);
-  assert.equal(JSON.parse(f.db.prepare("SELECT doc FROM bot_menu").get().doc)["22"],"verified");
-  assert.equal(await f.s.get("menu:done"),true);
-  f.e.OWNER_IDS="11";
-  await trigger("11");for(let i=0;i<8;i++)await f.fire(Actor);
-  assert.ok(f.calls.some(x=>x.method==="deleteMyCommands"&&x.p.scope.chat_id===22));
-  assert.equal(JSON.parse(f.db.prepare("SELECT doc FROM bot_menu").get().doc)["22"],"removed");
-});
-test("batched rate check preserves independent deadlines and exact global gate",async(t)=>{
-  const f=fixture(t),a=new Actor({storage:f.limits},f.e);
-  const now=Date.now();
-  const send=data=>a.fetch(new Request("https://internal/limits",{method:"POST",body:JSON.stringify(data)}));
-  await send({key:"chat:11",until:now+60000});
-  await send({key:"bot",until:now+10000});
-  const r=await send({checks:[["bot","chat:11"],["bot","chat:22"],["method"]]});
-  assert.deepEqual(await r.json(),[now+60000,now+10000,0]);
-  await send({key:"chat:11",until:now+5000});
-  assert.equal(Number(await (await send({keys:["chat:11"]})).text()),now+60000);
-});
-
-test("plain join welcome requires no identity fetch and retains user mentions",async(t)=>{
-  const f=fixture(t);
-  delete f.e.BOT_USERNAME;delete f.e.BOT_DISPLAY_NAME;
-  f.db.exec("UPDATE config SET doc='"+JSON.stringify({join:{text:"Hello {mention}"}})+"'");
-  await f.actor().fetch(request(event()));await f.fire();
-  assert.deepEqual(f.calls.map(c=>c.method),["approveChatJoinRequest","sendMessage"]);
-  assert.equal(f.calls[1].p.text,"Hello Alice");
-  assert.equal(f.calls[1].p.entities[0].type,"text_mention");
-});
-test("cold concurrent identity requests share a single getMe",async(t)=>{
-  const f=fixture(t);
-  delete f.e.BOT_USERNAME;delete f.e.BOT_DISPLAY_NAME;
-  f.control.fn=async m=>{if(m==="getMe"){await new Promise(r=>setTimeout(r,2));return {ok:true,result:{id:1,is_bot:true,username:"new_bot",first_name:"New"}};}};
-  const actor=f.actor(Actor);
-  const trigger=()=>actor.fetch(new Request("https://internal/info-init",{method:"POST",body:"{}"}));
-  const replies=await Promise.all(Array.from({length:6},trigger));
-  assert.ok(replies.every(r=>r.status===200));
-  assert.equal(f.calls.filter(c=>c.method==="getMe").length,1);
-});
-
-test("protocol rejects malformed update shapes without throwing",()=>{
-  for(const value of [null,[],false,1,{}, {update_id:1,message:true},
-    {update_id:1,message:{from:{id:11},chat:{id:11,type:"private"},message_id:1,photo:{}}},
-    {update_id:1,message:{from:{id:11},chat:{id:11,type:"private"},message_id:1,entities:[{offset:-1,length:1,type:"bold"}]}},
-    {update_id:1,callback_query:{id:5,data:"about:open",from:{id:11},message:{chat:{id:11,type:"private"},message_id:1}}},
-    {update_id:1,chat_join_request:{from:{id:11},chat:{id:"-1"}}}])assert.equal(route(value),undefined);
-  assert.equal(route(message(1)),"user:11");
-  assert.equal(route(event(1)),"join:1");
-});
-test("Telegram transport preserves 429 header even without JSON",async(t)=>{
-  const f=fixture(t),j=job();
-  const x=new Journal(f.e,f.s,"q:1",j);
-  t.mock.method(globalThis,"fetch",async()=>new Response("not JSON",{status:429,headers:{"Retry-After":"60"}}));
-  await assert.rejects(x.tg("send","sendMessage",{chat_id:11,text:"test"}),e=>e instanceof Pause&&e.until>Date.now()+59000);
-  assert.equal(j.steps.send,undefined);
-});
-test("review checkpoint and uncertain receipt are written together",async(t)=>{
-  const f=fixture(t),j=job();
-  const x=new Journal(f.e,f.s,"q:1",j);
-  j.flight={key:"send",method:"sendMessage",chat:11};
-  const r=await x.tg("send","sendMessage",{chat_id:11,text:"test"});
-  assert.equal(r.unknown,true);
-  assert.equal((await f.s.get("q:1")).steps.send.unknown,true);
-  assert.ok(await f.s.get("review:1:send"));
-  assert.equal(f.calls.length,0);
-});
-
-test("a missing active receipt cannot block a later valid command",async(t)=>{
-  const f=fixture(t);
-  await f.s.put("active","q:missing");
-  await f.actor(Actor).fetch(request(message(2,"/settings")));
+  await f.s.put("broadcast", j);
   await f.fire(Actor);
-  assert.ok(f.calls.some(c=>c.method==="sendMessage"));
+  assert.equal(f.calls.filter((c) => c.method === "copyMessage").length, 4);
+  assert.equal((await f.s.get("broadcast")).due, now + 60000);
+  now += 59999;
+  await f.fire(Actor);
+  assert.equal(
+    f.calls.filter((c) => c.method === "pinChatMessage" && c.p.chat_id === "2")
+      .length,
+    1,
+  );
+  now++;
+  for (let i = 0; i < 5 && (await f.s.get("broadcast")); i++)
+    await f.fire(Actor);
+  assert.equal(f.calls.filter((c) => c.method === "copyMessage").length, 4);
+  assert.equal(
+    f.calls.filter((c) => c.method === "pinChatMessage" && c.p.chat_id === "2")
+      .length,
+    2,
+  );
+  assert.equal((await f.s.get("last")).pinned, 4);
+});
+test("parallel broadcast cancellation retains successful copies and never resumes pending pin", async (t) => {
+  const f = fixture(t),
+    j = batch(f, 4);
+  j.update.parallel = true;
+  f.control.fn = (m, p) =>
+    m === "pinChatMessage" && p.chat_id === "2"
+      ? { ...wait(60), scope: "chat" }
+      : undefined;
+  await f.s.put("broadcast", j);
+  await f.fire(Actor);
+  await f.actor(Actor).fetch(request(message(2, "/cancel")));
+  const before = f.calls.filter((c) => c.method === "pinChatMessage").length;
+  await f.fire(Actor);
+  await f.fire(Actor);
+  assert.equal(
+    f.calls.filter((c) => c.method === "pinChatMessage").length,
+    before,
+  );
+  assert.equal((await f.s.get("last")).state, "cancelled");
+  assert.equal((await f.s.get("last")).delivered, 4);
+});
+test("parallel ambiguous recipient remains in review without replay", async (t) => {
+  const f = fixture(t),
+    j = batch(f, 4);
+  j.update.parallel = true;
+  const base = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/copyMessage") && JSON.parse(init.body).chat_id === "2")
+      throw Error("lost ACK");
+    return base(url, init);
+  });
+  await f.s.put("broadcast", j);
+  await f.fire(Actor);
+  const saved = await f.s.get("broadcast");
+  assert.equal(saved.update.state, "review");
+  assert.equal(saved.update.reported, true);
+  assert.ok(await f.s.get("review:1:2:copy"));
+  const count = f.calls.length;
+  await f.fire(Actor);
+  assert.equal(f.calls.length, count);
+});
+
+test("failed owner menu reconciles on owner contact and leaves verified scopes unchanged", async (t) => {
+  const f = fixture(t);
+  await f.s.put("activation:done", "registered");
+  const menus = new Map();
+  let fail = true;
+  f.control.fn = (method, p) => {
+    const key = JSON.stringify(p.scope);
+    if (method === "setMyCommands") {
+      if (p.scope.chat_id === 22 && fail) return { ok: false, error_code: 400 };
+      menus.set(key, p.commands);
+      return { ok: true, result: true };
+    }
+    if (method === "getMyCommands")
+      return { ok: true, result: menus.get(key) ?? [] };
+    if (method === "deleteMyCommands") {
+      menus.delete(key);
+      return { ok: true, result: true };
+    }
+  };
+  const trigger = (owner) =>
+    f
+      .actor(Actor)
+      .fetch(
+        new Request("https://internal/activation", {
+          method: "POST",
+          body: JSON.stringify({ owner }),
+        }),
+      );
+  await trigger("11");
+  for (let i = 0; i < 8; i++) await f.fire(Actor);
+  assert.equal(
+    JSON.parse(f.db.prepare("SELECT doc FROM bot_menu").get().doc)["22"],
+    "rejected_400",
+  );
+  assert.equal(await f.s.get("menu:done"), false);
+  const first = f.calls.length;
+  await trigger("11");
+  await f.fire(Actor);
+  assert.equal(f.calls.length, first);
+  fail = false;
+  await trigger("22");
+  for (let i = 0; i < 4; i++) await f.fire(Actor);
+  assert.equal(
+    JSON.parse(f.db.prepare("SELECT doc FROM bot_menu").get().doc)["22"],
+    "verified",
+  );
+  assert.equal(await f.s.get("menu:done"), true);
+  f.e.OWNER_IDS = "11";
+  await trigger("11");
+  for (let i = 0; i < 8; i++) await f.fire(Actor);
+  assert.ok(
+    f.calls.some(
+      (x) => x.method === "deleteMyCommands" && x.p.scope.chat_id === 22,
+    ),
+  );
+  assert.equal(
+    JSON.parse(f.db.prepare("SELECT doc FROM bot_menu").get().doc)["22"],
+    "removed",
+  );
+});
+test("batched rate check preserves independent deadlines and exact global gate", async (t) => {
+  const f = fixture(t),
+    a = new Actor({ storage: f.limits }, f.e);
+  const now = Date.now();
+  const send = (data) =>
+    a.fetch(
+      new Request("https://internal/limits", {
+        method: "POST",
+        body: JSON.stringify(data),
+      }),
+    );
+  await send({ key: "chat:11", until: now + 60000 });
+  await send({ key: "bot", until: now + 10000 });
+  const r = await send({
+    checks: [["bot", "chat:11"], ["bot", "chat:22"], ["method"]],
+  });
+  assert.deepEqual(await r.json(), [now + 60000, now + 10000, 0]);
+  await send({ key: "chat:11", until: now + 5000 });
+  assert.equal(
+    Number(await (await send({ keys: ["chat:11"] })).text()),
+    now + 60000,
+  );
+});
+
+test("plain join welcome requires no identity fetch and retains user mentions", async (t) => {
+  const f = fixture(t);
+  delete f.e.BOT_USERNAME;
+  delete f.e.BOT_DISPLAY_NAME;
+  f.db.exec(
+    "UPDATE config SET doc='" +
+      JSON.stringify({ join: { text: "Hello {mention}" } }) +
+      "'",
+  );
+  await f.actor().fetch(request(event()));
+  await f.fire();
+  assert.deepEqual(
+    f.calls.map((c) => c.method),
+    ["approveChatJoinRequest", "sendMessage"],
+  );
+  assert.equal(f.calls[1].p.text, "Hello Alice");
+  assert.equal(f.calls[1].p.entities[0].type, "text_mention");
+});
+test("cold concurrent identity requests share a single getMe", async (t) => {
+  const f = fixture(t);
+  delete f.e.BOT_USERNAME;
+  delete f.e.BOT_DISPLAY_NAME;
+  f.control.fn = async (m) => {
+    if (m === "getMe") {
+      await new Promise((r) => setTimeout(r, 2));
+      return {
+        ok: true,
+        result: { id: 1, is_bot: true, username: "new_bot", first_name: "New" },
+      };
+    }
+  };
+  const actor = f.actor(Actor);
+  const trigger = () =>
+    actor.fetch(
+      new Request("https://internal/info-init", { method: "POST", body: "{}" }),
+    );
+  const replies = await Promise.all(Array.from({ length: 6 }, trigger));
+  assert.ok(replies.every((r) => r.status === 200));
+  assert.equal(f.calls.filter((c) => c.method === "getMe").length, 1);
+});
+
+test("protocol rejects malformed update shapes without throwing", () => {
+  for (const value of [
+    null,
+    [],
+    false,
+    1,
+    {},
+    { update_id: 1, message: true },
+    {
+      update_id: 1,
+      message: {
+        from: { id: 11 },
+        chat: { id: 11, type: "private" },
+        message_id: 1,
+        photo: {},
+      },
+    },
+    {
+      update_id: 1,
+      message: {
+        from: { id: 11 },
+        chat: { id: 11, type: "private" },
+        message_id: 1,
+        entities: [{ offset: -1, length: 1, type: "bold" }],
+      },
+    },
+    {
+      update_id: 1,
+      callback_query: {
+        id: 5,
+        data: "about:open",
+        from: { id: 11 },
+        message: { chat: { id: 11, type: "private" }, message_id: 1 },
+      },
+    },
+    {
+      update_id: 1,
+      chat_join_request: { from: { id: 11 }, chat: { id: "-1" } },
+    },
+  ])
+    assert.equal(route(value), undefined);
+  assert.equal(route(message(1)), "user:11");
+  assert.equal(route(event(1)), "join:1");
+});
+test("Telegram transport preserves 429 header even without JSON", async (t) => {
+  const f = fixture(t),
+    j = job();
+  const x = new Journal(f.e, f.s, "q:1", j);
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response("not JSON", {
+        status: 429,
+        headers: { "Retry-After": "60" },
+      }),
+  );
+  await assert.rejects(
+    x.tg("send", "sendMessage", { chat_id: 11, text: "test" }),
+    (e) => e instanceof Pause && e.until > Date.now() + 59000,
+  );
+  assert.equal(j.steps.send, undefined);
+});
+test("review checkpoint and uncertain receipt are written together", async (t) => {
+  const f = fixture(t),
+    j = job();
+  const x = new Journal(f.e, f.s, "q:1", j);
+  j.flight = { key: "send", method: "sendMessage", chat: 11 };
+  const r = await x.tg("send", "sendMessage", { chat_id: 11, text: "test" });
+  assert.equal(r.unknown, true);
+  assert.equal((await f.s.get("q:1")).steps.send.unknown, true);
+  assert.ok(await f.s.get("review:1:send"));
+  assert.equal(f.calls.length, 0);
+});
+
+test("a missing active receipt cannot block a later valid command", async (t) => {
+  const f = fixture(t);
+  await f.s.put("active", "q:missing");
+  await f.actor(Actor).fetch(request(message(2, "/settings")));
+  await f.fire(Actor);
+  assert.ok(f.calls.some((c) => c.method === "sendMessage"));
   assert.ok(await f.s.get("review:missing-active:q:missing"));
 });
-test("unknown recipient never discards another recipient's confirmed FloodWait",async(t)=>{
-  const f=fixture(t),j=batch(f,8);
-  j.update.parallel=true;
-  let now=Date.now(),once=true;
-  t.mock.method(Date,"now",()=>now);
-  f.control.fn=(method,p)=>{
-    if(method==="copyMessage"&&p.chat_id==="1")return {ok:true,result:{}};
-    if(method==="pinChatMessage"&&p.chat_id==="2"&&once){once=false;return {...wait(60),scope:"chat"};}
+test("unknown recipient never discards another recipient's confirmed FloodWait", async (t) => {
+  const f = fixture(t),
+    j = batch(f, 8);
+  j.update.parallel = true;
+  let now = Date.now(),
+    once = true;
+  t.mock.method(Date, "now", () => now);
+  f.control.fn = (method, p) => {
+    if (method === "copyMessage" && p.chat_id === "1")
+      return { ok: true, result: {} };
+    if (method === "pinChatMessage" && p.chat_id === "2" && once) {
+      once = false;
+      return { ...wait(60), scope: "chat" };
+    }
   };
-  await f.s.put("broadcast",j);
+  await f.s.put("broadcast", j);
   await f.fire(Actor);
-  let saved=await f.s.get("broadcast");
-  assert.equal(saved.update.state,"active");
-  assert.equal(saved.update.cursor,0);
-  assert.equal(saved.due,now+60000);
-  now+=59999;await f.fire(Actor);
-  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage"&&c.p.chat_id==="2").length,1);
-  now++;for(let i=0;i<8;i++)await f.fire(Actor);
-  saved=await f.s.get("broadcast");
-  assert.equal(saved.update.state,"review");
-  assert.equal(saved.update.delivered,7);
-  assert.equal(saved.update.pinned,7);
-  assert.equal(saved.update.unresolved,1);
-  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,8);
-  assert.equal(f.calls.filter(c=>c.method==="pinChatMessage"&&c.p.chat_id==="2").length,2);
+  let saved = await f.s.get("broadcast");
+  assert.equal(saved.update.state, "active");
+  assert.equal(saved.update.cursor, 0);
+  assert.equal(saved.due, now + 60000);
+  now += 59999;
+  await f.fire(Actor);
+  assert.equal(
+    f.calls.filter((c) => c.method === "pinChatMessage" && c.p.chat_id === "2")
+      .length,
+    1,
+  );
+  now++;
+  for (let i = 0; i < 8; i++) await f.fire(Actor);
+  saved = await f.s.get("broadcast");
+  assert.equal(saved.update.state, "review");
+  assert.equal(saved.update.delivered, 7);
+  assert.equal(saved.update.pinned, 7);
+  assert.equal(saved.update.unresolved, 1);
+  assert.equal(f.calls.filter((c) => c.method === "copyMessage").length, 8);
+  assert.equal(
+    f.calls.filter((c) => c.method === "pinChatMessage" && c.p.chat_id === "2")
+      .length,
+    2,
+  );
 });
 
-test("broadcast lost aggregate acknowledgement reloads checkpoint instead of duplicating counts",async(t)=>{
-  const f=fixture(t),j=batch(f,8);
-  j.update.parallel=true;
-  const txn=f.s.transaction.bind(f.s);
-  let lost=false;
-  f.s.transaction=async fn=>{
-    const before=f.s.map.has("broadcast-item:1:1");
-    const out=await txn(fn);
-    if(before&&!f.s.map.has("broadcast-item:1:1")&&!lost){lost=true;throw Error("lost durable acknowledgement");}
+test("broadcast lost aggregate acknowledgement reloads checkpoint instead of duplicating counts", async (t) => {
+  const f = fixture(t),
+    j = batch(f, 8);
+  j.update.parallel = true;
+  const txn = f.s.transaction.bind(f.s);
+  let lost = false;
+  f.s.transaction = async (fn) => {
+    const before = f.s.map.has("broadcast-item:1:1");
+    const out = await txn(fn);
+    if (before && !f.s.map.has("broadcast-item:1:1") && !lost) {
+      lost = true;
+      throw Error("lost durable acknowledgement");
+    }
     return out;
   };
-  await f.s.put("broadcast",j);
+  await f.s.put("broadcast", j);
   await f.fire(Actor);
-  assert.equal(lost,true);
-  assert.equal((await f.s.get("broadcast")).update.delivered,4);
-  for(let i=0;i<8&&await f.s.get("broadcast");i++)await f.fire(Actor);
-  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,8);
-  assert.equal((await f.s.get("last")).delivered,8);
+  assert.equal(lost, true);
+  assert.equal((await f.s.get("broadcast")).update.delivered, 4);
+  for (let i = 0; i < 8 && (await f.s.get("broadcast")); i++)
+    await f.fire(Actor);
+  assert.equal(f.calls.filter((c) => c.method === "copyMessage").length, 8);
+  assert.equal((await f.s.get("last")).delivered, 8);
 });
 
-test("corrupt join checkpoint is quarantined without blocking healthy joins",async(t)=>{
-  const f=fixture(t);
+test("corrupt join checkpoint is quarantined without blocking healthy joins", async (t) => {
+  const f = fixture(t);
   await f.actor().fetch(request(event(1)));
   await f.actor().fetch(request(event(2)));
-  const key=[...f.s.map.keys()].find(k=>k.startsWith("due:")&&k.endsWith("0000000000000001"));
-  await f.s.put(key,{broken:true});
+  const key = [...f.s.map.keys()].find(
+    (k) => k.startsWith("due:") && k.endsWith("0000000000000001"),
+  );
+  await f.s.put(key, { broken: true });
   await f.fire();
-  assert.ok(await f.s.get("quarantine:"+key));
-  assert.ok(await f.s.get("review:corrupt:"+key));
-  assert.equal(f.calls.filter(c=>c.method==="approveChatJoinRequest").length,1);
-  assert.equal(f.calls.find(c=>c.method==="approveChatJoinRequest").p.user_id,2);
-  assert.equal((await f.s.get("size")),0);
+  assert.ok(await f.s.get("quarantine:" + key));
+  assert.ok(await f.s.get("review:corrupt:" + key));
+  assert.equal(
+    f.calls.filter((c) => c.method === "approveChatJoinRequest").length,
+    1,
+  );
+  assert.equal(
+    f.calls.find((c) => c.method === "approveChatJoinRequest").p.user_id,
+    2,
+  );
+  assert.equal(await f.s.get("size"), 0);
 });
-test("invalid command checkpoint is retained for review, later command proceeds",async(t)=>{
-  const f=fixture(t);
-  await f.actor(Actor).fetch(request(message(1,"/settings")));
-  await f.actor(Actor).fetch(request(message(2,"/settings")));
-  const key="q:0000000000000001";
-  await f.s.put(key,{broken:true});
-  await f.fire(Actor);await f.fire(Actor);
-  assert.ok(await f.s.get("quarantine:"+key));
-  assert.equal(f.calls.filter(c=>c.method==="sendMessage").length,1);
+test("invalid command checkpoint is retained for review, later command proceeds", async (t) => {
+  const f = fixture(t);
+  await f.actor(Actor).fetch(request(message(1, "/settings")));
+  await f.actor(Actor).fetch(request(message(2, "/settings")));
+  const key = "q:0000000000000001";
+  await f.s.put(key, { broken: true });
+  await f.fire(Actor);
+  await f.fire(Actor);
+  assert.ok(await f.s.get("quarantine:" + key));
+  assert.equal(f.calls.filter((c) => c.method === "sendMessage").length, 1);
 });
 
-test("mixed join batch preserves idempotent counters after a lost SQL acknowledgment",async(t)=>{
-  const f=fixture(t);
+test("mixed join batch preserves idempotent counters after a lost SQL acknowledgment", async (t) => {
+  const f = fixture(t);
   await f.actor().fetch(request(event(1)));
   await f.actor().fetch(request(event(2)));
-  f.control.lost=true;
+  f.control.lost = true;
   await f.fire();
-  assert.equal(f.calls.filter(c=>c.method==="approveChatJoinRequest").length,2);
-  const pending=await f.s.list({prefix:"due:",limit:10});
-  assert.ok(pending.size>0);
-  const now=Math.max(...[...pending.values()].map(j=>j.due));
-  t.mock.method(Date,"now",()=>now);
-  for(let i=0;i<3;i++)await f.fire();
-  assert.equal(f.db.prepare("SELECT approved FROM stats").get().approved,2);
-  assert.equal(f.calls.filter(c=>c.method==="approveChatJoinRequest").length,2);
-  assert.equal(f.db.prepare("SELECT count(*) n FROM effects").get().n,0);
+  assert.equal(
+    f.calls.filter((c) => c.method === "approveChatJoinRequest").length,
+    2,
+  );
+  const pending = await f.s.list({ prefix: "due:", limit: 10 });
+  assert.ok(pending.size > 0);
+  const now = Math.max(...[...pending.values()].map((j) => j.due));
+  t.mock.method(Date, "now", () => now);
+  for (let i = 0; i < 3; i++) await f.fire();
+  assert.equal(f.db.prepare("SELECT approved FROM stats").get().approved, 2);
+  assert.equal(
+    f.calls.filter((c) => c.method === "approveChatJoinRequest").length,
+    2,
+  );
+  assert.equal(f.db.prepare("SELECT count(*) n FROM effects").get().n, 0);
 });

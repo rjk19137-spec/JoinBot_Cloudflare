@@ -14,11 +14,12 @@ export async function until(fn) {
 export async function runtime(options = {}) {
   let mid = 1000;
   const calls = [];
-  const metered = options.meter || options.inspect
-    ? {
-        script:
-          readFileSync("dist/index.js", "utf8") +
-          `
+  const metered =
+    options.meter || options.inspect
+      ? {
+          script:
+            readFileSync("dist/index.js", "utf8") +
+            `
  export class InspectActor extends Actor{
    async fetch(r){
      if(new URL(r.url).pathname==="/test-receipt"){
@@ -38,8 +39,8 @@ export async function runtime(options = {}) {
    }
    async alarm(){const start=Date.now();await super.alarm();this.elapsed+=Date.now()-start;this.alarms++}
  }`,
-      }
-    : { scriptPath: "dist/index.js" };
+        }
+      : { scriptPath: "dist/index.js" };
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
@@ -58,7 +59,10 @@ export async function runtime(options = {}) {
           className: options.meter ? "MeterJoin" : "Join",
           useSQLite: true,
         },
-        ACTORS: { className: options.inspect ? "InspectActor" : "Actor", useSQLite: true },
+        ACTORS: {
+          className: options.inspect ? "InspectActor" : "Actor",
+          useSQLite: true,
+        },
       },
       d1Databases: ["DB"],
       outboundService: async (r) => {
@@ -84,7 +88,12 @@ export async function runtime(options = {}) {
       .replace(/^--.*$/gm, "")
       .replace(/CREATE TRIGGER[^]*?END;/g, (v) => v.replaceAll("\n", " "));
     await db.exec(sql.trim());
-    for (const name of ["0002_bot_info.sql", "0003_bot_activation.sql", "0004_bot_menu.sql"]) await db.exec(readFileSync("migrations/"+name, "utf8").trim());
+    for (const name of [
+      "0002_bot_info.sql",
+      "0003_bot_activation.sql",
+      "0004_bot_menu.sql",
+    ])
+      await db.exec(readFileSync("migrations/" + name, "utf8").trim());
     const send = async (u, headers = {}, method = "POST") =>
       (
         await mf.dispatchFetch("https://local/telegram", {
@@ -124,17 +133,33 @@ export async function runtime(options = {}) {
     async function step(u, method) {
       const pos = calls.length;
       assert.equal(await send(u), 200);
-      const user=u.message?.from?.id??u.callback_query?.from?.id;
-      const response=await until(()=>calls.slice(pos).find(c=>c.method===method&&(
-        method==="answerCallbackQuery"?c.p.callback_query_id===u.callback_query?.id:
-        method==="copyMessage"?Number(c.p.from_chat_id)===user&&c.p.message_id===u.message?.message_id:
-        Number(c.p.chat_id)===user
-      )));
-      if(options.inspect&&user){
-        const ns=await mf.getDurableObjectNamespace("ACTORS");
-        const actor=ns.get(ns.idFromName("user:"+user));
-        const key="q:"+String(u.update_id).padStart(16,"0");
-        await until(async()=>!(await (await actor.fetch("https://internal/test-receipt?key="+key)).json()).pending);
+      const user = u.message?.from?.id ?? u.callback_query?.from?.id;
+      const response = await until(() =>
+        calls
+          .slice(pos)
+          .find(
+            (c) =>
+              c.method === method &&
+              (method === "answerCallbackQuery"
+                ? c.p.callback_query_id === u.callback_query?.id
+                : method === "copyMessage"
+                  ? Number(c.p.from_chat_id) === user &&
+                    c.p.message_id === u.message?.message_id
+                  : Number(c.p.chat_id) === user),
+          ),
+      );
+      if (options.inspect && user) {
+        const ns = await mf.getDurableObjectNamespace("ACTORS");
+        const actor = ns.get(ns.idFromName("user:" + user));
+        const key = "q:" + String(u.update_id).padStart(16, "0");
+        await until(
+          async () =>
+            !(
+              await (
+                await actor.fetch("https://internal/test-receipt?key=" + key)
+              ).json()
+            ).pending,
+        );
       }
       return response;
     }

@@ -12,7 +12,7 @@ test("workerd with real SQLite DO alarms and D1", async (t) => {
     seq = 0;
   const { mf, calls, db, send, step, msg, click } = await runtime({
     respond: (m, p) => mock?.(m, p),
-    inspect:true,
+    inspect: true,
   });
   t.after(() => mf.dispose());
   const stats = () => db.prepare("SELECT * FROM stats").first();
@@ -36,8 +36,19 @@ test("workerd with real SQLite DO alarms and D1", async (t) => {
         403,
       );
       assert.equal(await send({}), 400);
-      assert.equal(await send(null),400);
-      assert.equal(await send({update_id:5,message:{from:{id:11},chat:{id:11,type:"private"},message_id:1,photo:{}}}),400);
+      assert.equal(await send(null), 400);
+      assert.equal(
+        await send({
+          update_id: 5,
+          message: {
+            from: { id: 11 },
+            chat: { id: 11, type: "private" },
+            message_id: 1,
+            photo: {},
+          },
+        }),
+        400,
+      );
       assert.equal(await send({ x: "a".repeat(65536) }), 413);
       assert.equal(await send({ update_id: 1, chat_join_request: {} }), 400);
       assert.equal(
@@ -346,7 +357,9 @@ test("sample SQLite storage and DO handler duration in workerd", async (t) => {
   console.log("Workerd DO sample", JSON.stringify({ before, after }));
 });
 test("owner inputs during join load, Join removal and two independent owners", async (t) => {
-  const { mf, send, step, msg, click, calls, db } = await runtime({inspect:true});
+  const { mf, send, step, msg, click, calls, db } = await runtime({
+    inspect: true,
+  });
   t.after(() => mf.dispose());
   await db
     .prepare("UPDATE config SET doc=?")

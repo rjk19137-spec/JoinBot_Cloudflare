@@ -11,20 +11,23 @@ import {
 import { Journal, Review, cancelled, type Job } from "./journal";
 import { welcome } from "./content";
 import { withBotInfo } from "./bot-info";
-import {accountJoin,type JoinAccountingBatch} from "./accounting";
+import { accountJoin, type JoinAccountingBatch } from "./accounting";
 import commands from "../scripts/menu.json";
-const needsIdentity=(text:unknown)=>typeof text==="string"&&/\{bot_(?:name|mention)\}/.test(text);
-export async function join(x: Journal,accounting?:JoinAccountingBatch) {
+const needsIdentity = (text: unknown) =>
+  typeof text === "string" && /\{bot_(?:name|mention)\}/.test(text);
+export async function join(x: Journal, accounting?: JoinAccountingBatch) {
   const a = x.j.update.chat_join_request;
   const r = await x.tg("approve", "approveChatJoinRequest", {
     chat_id: a.chat.id,
     user_id: a.from.id,
   });
   const snapshot = await x.once("account", async () => {
-    const kind=r.ok?"approved":r.unknown?"unresolved":"failed";
-    const welcome=!!(r.ok&&a.user_chat_id);
-    const saved=accounting?await accounting.account(x.j.id,kind,welcome):await accountJoin(x.e,x.j.id,kind,welcome);
-    return JSON.parse(saved.patch??"null");
+    const kind = r.ok ? "approved" : r.unknown ? "unresolved" : "failed";
+    const welcome = !!(r.ok && a.user_chat_id);
+    const saved = accounting
+      ? await accounting.account(x.j.id, kind, welcome)
+      : await accountJoin(x.e, x.j.id, kind, welcome);
+    return JSON.parse(saved.patch ?? "null");
   });
   if (snapshot) {
     const { method, payload } = post(
@@ -144,7 +147,7 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
       input,
     };
     const ids = [ui.prompt, ui.preview, ...remove];
-    if((fresh||key!==ui.page)&&ui.labelId)ids.push(ui.labelId);
+    if ((fresh || key !== ui.page) && ui.labelId) ids.push(ui.labelId);
     if (mid !== ui.mid) ids.push(ui.mid);
     if (notice) {
       const p = await say(notice, "notice");
@@ -169,10 +172,23 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
       }
       await answer();
       const info = data === "about:open",
-        p = post(await withBotInfo(e), c, u, m.chat, info ? "about" : "start", m);
+        p = post(
+          await withBotInfo(e),
+          c,
+          u,
+          m.chat,
+          info ? "about" : "start",
+          m,
+        );
       let r = await call("public", p.method, p.payload);
       if (r.replace) {
-        const fresh = post(await withBotInfo(e), c, u, m.chat, info ? "about" : "start");
+        const fresh = post(
+          await withBotInfo(e),
+          c,
+          u,
+          m.chat,
+          info ? "about" : "start",
+        );
         r = await call("publicNew", fresh.method, fresh.payload);
         if (r.mid) {
           await cleanup(ui.mid);
@@ -204,7 +220,13 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
       return show(a);
     if (a === "preview") {
       if (!c.join) return warn("No join message has been saved yet.");
-      const p = post(needsIdentity(c.join?.text)?await withBotInfo(e):e, c, u, m.chat, "join"),
+      const p = post(
+          needsIdentity(c.join?.text) ? await withBotInfo(e) : e,
+          c,
+          u,
+          m.chat,
+          "join",
+        ),
         r = await call("preview", p.method, p.payload);
       if (r.mid) {
         await cleanup(ui.preview);
@@ -247,7 +269,7 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
       case "/start": {
         const p = post(await withBotInfo(e), c, u, m.chat, "start");
         r = await call("start", p.method, p.payload);
-        if(r.mid)console.info("Start reply confirmed");
+        if (r.mid) console.info("Start reply confirmed");
         await x.effect("start");
         next.public = "about:open";
         break;
@@ -297,11 +319,27 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
             ).first<Data>(),
         );
         const b = await x.once("last", async () => {
-          const { state, delivered, failed, pinned, pinFailed, unresolved, pinUnresolved } =
+          const {
+            state,
+            delivered,
+            failed,
+            pinned,
+            pinFailed,
+            unresolved,
+            pinUnresolved,
+          } =
             (await s.get<Job>("broadcast"))?.update ??
             (await s.get<Data>("last")) ??
             {};
-          return { state, delivered, failed, pinned, pinFailed, unresolved, pinUnresolved };
+          return {
+            state,
+            delivered,
+            failed,
+            pinned,
+            pinFailed,
+            unresolved,
+            pinUnresolved,
+          };
         });
         if (!stats) throw Error();
         r = await call("stats", "sendMessage", {
@@ -392,8 +430,8 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
           failed: 0,
           pinned: 0,
           pinFailed: 0,
-          unresolved:0,
-          pinUnresolved:0,
+          unresolved: 0,
+          pinUnresolved: 0,
         },
       },
     };
@@ -449,6 +487,12 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
 }
 const boot = Date.now();
 export function summary(b: Data) {
-  const uncertain=b.unresolved??0,pinUncertain=b.pinUnresolved??0;
-  return `Broadcast ${b.state}. Delivered ${b.delivered}. Failed ${b.failed}. Pinned ${b.pinned}. Pin failures ${b.pinFailed}. Processed ${b.delivered+b.failed+uncertain}.`+(uncertain||pinUncertain?` Unconfirmed copies ${uncertain}. Unconfirmed pins ${pinUncertain}.`:"");
+  const uncertain = b.unresolved ?? 0,
+    pinUncertain = b.pinUnresolved ?? 0;
+  return (
+    `Broadcast ${b.state}. Delivered ${b.delivered}. Failed ${b.failed}. Pinned ${b.pinned}. Pin failures ${b.pinFailed}. Processed ${b.delivered + b.failed + uncertain}.` +
+    (uncertain || pinUncertain
+      ? ` Unconfirmed copies ${uncertain}. Unconfirmed pins ${pinUncertain}.`
+      : "")
+  );
 }
