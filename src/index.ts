@@ -1,243 +1,510 @@
-import {DurableObject} from 'cloudflare:workers'
-import {cmd,owner,type Data,type Env} from './ui'
-import {Journal,Pause,Review,type Job,cancelled} from './journal'
-import {join,handle,type Result} from './handlers'
-import {broadcast} from './broadcast'
-const reply=(status=200)=>new Response(null,{status})
-const id=(v:unknown)=>Number.isSafeInteger(v)&&Number(v)>0
-const ttl=172800000
-const pad=(n:number)=>String(n).padStart(16,'0')
-export function route(u:Data){
- if(!Number.isSafeInteger(u?.update_id)||u.update_id<0||[u.message,u.callback_query,u.chat_join_request].filter(Boolean).length!==1)return
- const a=u.chat_join_request,q=u.callback_query,m=u.message??q?.message
- if(a){
- if(typeof a.from?.first_name!=='string'&&a.from?.first_name!=null||!id(a.from?.id)||!id(Math.abs(a.chat?.id))||typeof a.chat.id!=='number'||(a.user_chat_id!=null&&!id(a.user_chat_id)))return
- return 'join:'+(u.update_id%32)
- }
- const uid=q?q.from?.id:m?.from?.id
- if(!id(uid)||typeof m?.chat!=='object'||!id(m?.message_id)||m.text!=null&&typeof m.text!=='string'||q&&(!q.id||typeof q.data!=='string'))return
- return m.chat?.type==='private'&&m.chat.id===uid?'user:'+uid:'ignore'
+import { DurableObject } from "cloudflare:workers";
+import { cmd, owner, type Data, type Env } from "./ui";
+import { Journal, Pause, Review, type Job, cancelled } from "./journal";
+import { join, handle, type Result } from "./handlers";
+import { broadcast } from "./broadcast";
+const reply = (status = 200) => new Response(null, { status });
+const id = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
+const ttl = 172800000;
+const pad = (n: number) => String(n).padStart(16, "0");
+export function route(u: Data) {
+  if (
+    !Number.isSafeInteger(u?.update_id) ||
+    u.update_id < 0 ||
+    [u.message, u.callback_query, u.chat_join_request].filter(Boolean)
+      .length !== 1
+  )
+    return;
+  const a = u.chat_join_request,
+    q = u.callback_query,
+    m = u.message ?? q?.message;
+  if (a) {
+    if (
+      [
+        a.from?.first_name,
+        a.from?.last_name,
+        a.chat?.title,
+        a.chat?.username,
+      ].some((v) => v != null && typeof v !== "string") ||
+      !id(a.from?.id) ||
+      !id(Math.abs(a.chat?.id)) ||
+      typeof a.chat.id !== "number" ||
+      (a.user_chat_id != null && !id(a.user_chat_id))
+    )
+      return;
+    return "join:" + (u.update_id % 32);
+  }
+  const uid = q ? q.from?.id : m?.from?.id;
+  if (
+    !id(uid) ||
+    !m?.chat ||
+    !Number.isSafeInteger(m.chat.id) ||
+    !id(m?.message_id) ||
+    (m.text != null && typeof m.text !== "string") ||
+    (q && (!q.id || typeof q.data !== "string"))
+  )
+    return;
+  return m.chat?.type === "private" && m.chat.id === uid
+    ? "user:" + uid
+    : "ignore";
+}
+function matches(value: string | null, expected: string | undefined) {
+  if (!expected || expected.length < 32 || !value) return false;
+  const enc = new TextEncoder(),
+    a = enc.encode(expected),
+    b = enc.encode(value);
+  return a.length === b.length && crypto.subtle.timingSafeEqual(a, b);
 }
 export default {
- async fetch(r:Request,e:Env){
- const url=new URL(r.url)
- if(url.protocol!=='https:'||url.pathname!=='/telegram')return reply(404)
- if(r.method!=='POST')return reply(405)
- if(!e.WEBHOOK_SECRET||!e.BOT_TOKEN||!e.OWNER_IDS||!e.DEFAULT_PHOTO_ID||!e.BOT_DISPLAY_NAME||!e.BOT_USERNAME)return reply(503)
- const encoder=new TextEncoder(),a=encoder.encode(e.WEBHOOK_SECRET),b=encoder.encode(r.headers.get('X-Telegram-Bot-Api-Secret-Token')||'')
- if(a.length!==b.length||!crypto.subtle.timingSafeEqual(a,b))return reply(403)
- if(!/^application\/json\b/i.test(r.headers.get('Content-Type')||''))return reply(415)
- let u:Data
- try{
- const reader=r.body?.getReader()
- if(!reader)return reply(400)
- let count=0
- const chunks:Uint8Array[]=[]
- for(;;){const {value,done}=await reader.read();if(done)break
- count+=value.length;if(count>65536){await reader.cancel();return reply(413)}chunks.push(value)}
- u=JSON.parse(await new Blob(chunks).text())
- }catch{return reply(400)}
- const name=route(u)
- if(!name)return reply(400)
- if(name==='ignore')return reply()
- if(u.message&&!owner(e,u.message.from.id)&&cmd(u.message)!=='/start')return reply()
- try{return await (u.chat_join_request?e.JOINS:e.ACTORS).getByName(name).fetch('https://internal/accept',{method:'POST',body:JSON.stringify(u)})}
- catch{return reply(503)}
- }
+  async fetch(r: Request, e: Env) {
+    const url = new URL(r.url);
+    if (url.protocol !== "https:") return reply(404);
+    const configured =
+      e.WEBHOOK_SECRET?.length >= 32 &&
+      e.BOT_TOKEN &&
+      e.OWNER_IDS &&
+      e.DEFAULT_PHOTO_ID &&
+      e.BOT_DISPLAY_NAME &&
+      e.BOT_USERNAME;
+    if (url.pathname === "/health" && r.method === "GET") {
+      if (!configured) return reply(503);
+      try {
+        return reply(
+          (await e.DB.prepare("SELECT rev FROM config WHERE id=1").first())
+            ? 200
+            : 503,
+        );
+      } catch {
+        return reply(503);
+      }
+    }
+    const recovery = url.pathname === "/recover";
+    if (url.pathname !== "/telegram" && !recovery) return reply(404);
+    if (r.method !== "POST") return reply(405);
+    if (!configured) return reply(503);
+    if (recovery) {
+      if (
+        e.RECOVERY_SECRET === e.WEBHOOK_SECRET ||
+        !matches(r.headers.get("X-Recovery-Secret"), e.RECOVERY_SECRET)
+      )
+        return reply(403);
+    } else if (
+      !matches(
+        r.headers.get("X-Telegram-Bot-Api-Secret-Token"),
+        e.WEBHOOK_SECRET,
+      )
+    )
+      return reply(403);
+    if (!/^application\/json\b/i.test(r.headers.get("Content-Type") || ""))
+      return reply(415);
+    let u: Data;
+    try {
+      const reader = r.body?.getReader();
+      if (!reader) return reply(400);
+      let count = 0;
+      const chunks: Uint8Array[] = [];
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        count += value.length;
+        if (count > 65536) {
+          await reader.cancel();
+          return reply(413);
+        }
+        chunks.push(value);
+      }
+      u = JSON.parse(await new Blob(chunks).text());
+    } catch {
+      return reply(400);
+    }
+    if (recovery) {
+      const target = u?.target;
+      if (
+        typeof target !== "string" ||
+        !/^(limits|user:[1-9][0-9]{0,18}|join:([0-9]|[12][0-9]|3[01]))$/.test(
+          target,
+        )
+      )
+        return reply(400);
+      try {
+        return await (target.startsWith("join:") ? e.JOINS : e.ACTORS)
+          .getByName(target)
+          .fetch("https://internal/repair", { method: "POST" });
+      } catch {
+        return reply(503);
+      }
+    }
+    const name = route(u);
+    if (!name) return reply(400);
+    if (name === "ignore") return reply();
+    if (
+      u.message &&
+      !owner(e, u.message.from.id) &&
+      cmd(u.message) !== "/start"
+    )
+      return reply();
+    try {
+      return await (u.chat_join_request ? e.JOINS : e.ACTORS)
+        .getByName(name)
+        .fetch("https://internal/accept", {
+          method: "POST",
+          body: JSON.stringify(u),
+        });
+    } catch {
+      return reply(503);
+    }
+  },
+};
+type Store = DurableObjectStorage | DurableObjectTransaction;
+async function first(s: Store, prefix: string) {
+  return (await s.list<Job>({ prefix, limit: 1 })).entries().next().value;
 }
-type Store=DurableObjectStorage|DurableObjectTransaction
-async function first(s:Store,prefix:string){return (await s.list<Job>({prefix,limit:1})).entries().next().value}
-async function wake(t:Store,due:number){
- const alarm=await t.getAlarm()
- if(!alarm||due<alarm)await t.setAlarm(due)
+async function wake(t: Store, due: number) {
+  const alarm = await t.getAlarm();
+  if (!alarm || due < alarm) await t.setAlarm(due);
 }
-export class Actor extends DurableObject<Env>{
- get s(){return this.ctx.storage}
- async fetch(r:Request){
- const u=await r.json<Data>()
- if(new URL(r.url).pathname==='/limits'){
- if(u.keys){
- const map=await this.s.get<number>(u.keys as string[])
- return new Response(String(Math.max(0,...map.values())))
- }
- await this.s.transaction(async t=>{
- const until=Math.max(u.until,await t.get<number>(u.key)??0)
- await t.put(u.key,until);await t.put('limit:'+pad(until)+':'+u.key,until);await wake(t,until)
- })
- return reply()
- }
- const uid=(u.chat_join_request??u.callback_query??u.message).from.id,at=Date.now(),n=u.update_id
- const k='q:'+pad(n)
- const cancel=owner(this.env,uid)&&u.message&&cmd(u.message)==='/cancel'
- return this.s.transaction(async t=>{
- if(await t.get('seen:'+n)){if(await t.get(k))await wake(t,at);return reply()}
- const size=await t.get<number>('size')??0
- if(size>=256&&!cancel)return reply(503)
- if(cancel){
- const old=await t.get<Data>('cancel')
- if(!old||old.id<n||at-old.at>604800000){
- await t.put('cancel',{id:n,at})
- u.stopped=!!await t.get('broadcast')
- }
- }
- const job:Job={id:n,uid,at,due:at,update:u,steps:{}}
- await t.put({[k]:job,['seen:'+n]:true,size:size+1})
- await wake(t,at)
- return reply()
- })
- }
- async alarm(){
- try{
- await this.tick()
- }catch{
- console.error('Actor storage or execution failure. Retrying checkpoint.')
- await this.s.setAlarm(Date.now()+5000)
- }
- }
- async tick(){
- const s=this.s,now=Date.now()
- const limits=await s.list<number>({prefix:'limit:',limit:32})
- if(limits.size){
- for(const [k,v] of limits){
- if(v>now)break
- const scope=k.slice(23)
- await s.transaction(async t=>{if(await t.get(scope)===v)await t.delete(scope);await t.delete(k)})
- }
- const next=await first(s,'limit:')
- if(next)await wake(s,Number(next[0].slice(6,22)))
- return
- }
- const expired=await s.list<number>({prefix:'expire:',limit:32})
- const remove:string[]=[]
- for(const [k,v] of expired){if(Number(k.slice(7,23))>now)break;remove.push(k,'seen:'+v)}
- if(remove.length)await s.delete(remove)
- const ui=await s.get<Data>('ui')??{}
- const active=await s.get<string>('active')
- const head=active?[active,await s.get<Job>(active)] as const:await first(s,'q:')
- const b=await s.get<Job>('broadcast')
- const stop=b&&(!owner(this.env,b.uid)||await cancelled(s,b))
- if(b&&stop)await this.execute('broadcast',b,ui)
- else if(head?.[1]&&head[1].due<=now){
- if(!active)await s.put('active',head[0])
- await this.execute(head[0],head[1],ui)
- }else if(b&&b.due<=now&&!b.update.reported)await this.execute('broadcast',b,ui)
- else if(!head&&ui.expires&&ui.expires<=now){
- const j:Job={uid:ui.uid,id:-ui.mid,at:now,due:now,steps:{},update:{expire:ui.expires}}
- await s.transaction(async t=>{await t.put({'timeout':j,active:'timeout'});await wake(t,now)})
- }
- await s.transaction(async t=>{
- const active=await t.get<string>('active')
- const h=active?await t.get<Job>(active):(await first(t,'q:'))?.[1]
- const b=await t.get<Job>('broadcast'),exp=await first(t,'expire:')
- const due=Math.min(h?.due??Infinity,b&&!b.update.reported?b.due:Infinity,exp?Number(exp[0].slice(7,23)):Infinity,h?Infinity:(await t.get<Data>('ui'))?.expires??Infinity)
- if(Number.isFinite(due))await wake(t,Math.max(due,Date.now()))
- })
- }
- async execute(key:string,j:Job,ui:Data){
- const s=this.s,x=new Journal(this.env,s,key,j)
- let result:Result={}
- try{
- await x.publish()
- if(key==='broadcast'){
- if(await broadcast(x)){
- const {state,delivered,failed,pinned,pinFailed}=j.update
- await s.transaction(async t=>{await t.put('last',{state,delivered,failed,pinned,pinFailed});await t.delete(key)})
- }else await x.save()
- return
- }
- {
- const last=await s.get<Data>('lastInput')
- if(last&&j.id>=0&&last.id>j.id&&j.at-last.at<604800000)throw new Review()
- result=await handle(x,ui)
- }
- if('effect' in j.steps)await this.env.DB.prepare('DELETE FROM effects WHERE id=?').bind(j.id).run()
- }catch(err){
- if(err instanceof Pause){j.due=err.until;await x.save();return}
- if(!(err instanceof Review)){
- j.failures=(j.failures??0)+1
- if(!(err instanceof TypeError)||j.failures<3){
- j.due=Date.now()+Math.min(60000,1000*2**Math.min(j.failures,6))
- await x.save();return
- }
- }
- await s.put('review:'+j.id,{id:j.id,source:j.update.message?.message_id,flight:j.flight,at:j.at})
- if(key==='broadcast'){j.update.state='review';j.update.reported=true;await x.save();return}
- }
- await s.transaction(async t=>{
- if(result.ui)await t.put('ui',{...result.ui,uid:j.uid})
- if(result.broadcast)await t.put('broadcast',result.broadcast)
- if(key!=='timeout'){
- {
- const last=await t.get<Data>('lastInput')
- if(!last||last.id<j.id||j.at-last.at>=604800000)await t.put('lastInput',{id:j.id,at:j.at})
- }
- await t.put('expire:'+pad(Date.now()+ttl)+':'+j.id,j.id)
- await t.put('size',(await t.get<number>('size')??1)-1)
- }
- await t.delete([key,'active'])
- })
- }
+// Operator-only wakeup. No stored update, cancelled job or review is rewritten.
+async function repair(s: DurableObjectStorage) {
+  const queued = (await s.get<number>("size")) ?? 0;
+  const running = await s.get<Job>("broadcast");
+  const reviews = await s.list<Data>({ prefix: "review:", limit: 20 });
+  const alarm = await s.getAlarm();
+  if (
+    queued ||
+    (running && !running.update.reported) ||
+    (await first(s, "limit:")) ||
+    (await first(s, "gc:")) ||
+    (await first(s, "expire:")) ||
+    (await s.get("active")) ||
+    (await s.get<Data>("ui"))?.expires
+  )
+    await wake(s, Date.now());
+  return Response.json(
+    {
+      queued,
+      alarm,
+      broadcast: running?.update.state,
+      reviews: [...reviews.values()],
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
+export class Actor extends DurableObject<Env> {
+  get s() {
+    return this.ctx.storage;
+  }
+  async fetch(r: Request) {
+    if (new URL(r.url).pathname === "/repair") return repair(this.ctx.storage);
+    const u = await r.json<Data>();
+    if (new URL(r.url).pathname === "/limits") {
+      if (u.keys) {
+        const map = await this.s.get<number>(u.keys as string[]);
+        return new Response(String(Math.max(0, ...map.values())));
+      }
+      await this.s.transaction(async (t) => {
+        const until = Math.max(u.until, (await t.get<number>(u.key)) ?? 0);
+        await t.put(u.key, until);
+        await t.put("limit:" + pad(until) + ":" + u.key, until);
+        await wake(t, until);
+      });
+      return reply();
+    }
+    const uid = (u.callback_query ?? u.message).from.id,
+      at = Date.now(),
+      n = u.update_id;
+    // A single active receipt protects replay order across restarts. Later
+    // arrivals are sorted within the unclaimed queue.
+    const k = "q:" + pad(n);
+    const cancel =
+      owner(this.env, uid) && u.message && cmd(u.message) === "/cancel";
+    return this.s.transaction(async (t) => {
+      if (await t.get("seen:" + n)) {
+        if (await t.get(k)) await wake(t, at);
+        return reply();
+      }
+      const size = (await t.get<number>("size")) ?? 0;
+      if ((size >= 256 && !cancel) || size >= 257) return reply(503);
+      if (cancel) {
+        const old = await t.get<Data>("cancel");
+        if (!old || old.id < n || at - old.at > 604800000) {
+          await t.put("cancel", { id: n, at });
+          u.stopped = !!(await t.get("broadcast"));
+        }
+      }
+      const job: Job = { id: n, uid, at, due: at, update: u, steps: {} };
+      await t.put({ [k]: job, ["seen:" + n]: true, size: size + 1 });
+      await wake(t, at);
+      return reply();
+    });
+  }
+  async alarm() {
+    try {
+      await this.tick();
+    } catch {
+      console.error("Actor storage or execution failure. Retrying checkpoint.");
+      await this.s.setAlarm(Date.now() + 5000);
+    }
+  }
+  async tick() {
+    const s = this.s,
+      now = Date.now();
+    const limits = await s.list<number>({ prefix: "limit:", limit: 32 });
+    if (limits.size) {
+      for (const [k, v] of limits) {
+        if (v > now) break;
+        const scope = k.slice(23);
+        await s.transaction(async (t) => {
+          if ((await t.get(scope)) === v) await t.delete(scope);
+          await t.delete(k);
+        });
+      }
+      const next = await first(s, "limit:");
+      if (next) await wake(s, Number(next[0].slice(6, 22)));
+      return;
+    }
+    const expired = await s.list<number | string>({
+      prefix: "expire:",
+      limit: 32,
+    });
+    const remove: string[] = [];
+    for (const [k, v] of expired) {
+      if (Number(k.slice(7, 23)) > now) break;
+      remove.push(k, typeof v === "string" ? v : "seen:" + v);
+    }
+    if (remove.length) await s.delete(remove);
+    const ui = (await s.get<Data>("ui")) ?? {};
+    const active = await s.get<string>("active");
+    const head = active
+      ? ([active, await s.get<Job>(active)] as const)
+      : await first(s, "q:");
+    const b = await s.get<Job>("broadcast");
+    const stop = b && (!owner(this.env, b.uid) || (await cancelled(s, b)));
+    if (b && stop) await this.execute("broadcast", b, ui);
+    else if (head?.[1] && head[1].due <= now) {
+      if (!active) await s.put("active", head[0]);
+      await this.execute(head[0], head[1], ui);
+    } else if (b && b.due <= now && !b.update.reported)
+      await this.execute("broadcast", b, ui);
+    else if (!head && ui.expires && ui.expires <= now) {
+      const j: Job = {
+        uid: ui.uid,
+        id: -ui.mid,
+        at: now,
+        due: now,
+        steps: {},
+        update: { expire: ui.expires },
+      };
+      await s.transaction(async (t) => {
+        await t.put({ timeout: j, active: "timeout" });
+        await wake(t, now);
+      });
+    }
+    await s.transaction(async (t) => {
+      const active = await t.get<string>("active");
+      const h = active ? await t.get<Job>(active) : (await first(t, "q:"))?.[1];
+      const b = await t.get<Job>("broadcast"),
+        exp = await first(t, "expire:");
+      const due = Math.min(
+        h?.due ?? Infinity,
+        b && !b.update.reported ? b.due : Infinity,
+        exp ? Number(exp[0].slice(7, 23)) : Infinity,
+        h ? Infinity : ((await t.get<Data>("ui"))?.expires ?? Infinity),
+      );
+      if (Number.isFinite(due)) await wake(t, Math.max(due, Date.now()));
+    });
+  }
+  async execute(key: string, j: Job, ui: Data) {
+    const s = this.s,
+      x = new Journal(this.env, s, key, j);
+    let result: Result = {};
+    try {
+      await x.publish();
+      if (key === "broadcast") {
+        if (await broadcast(x)) {
+          const { state, delivered, failed, pinned, pinFailed } = j.update;
+          await s.transaction(async (t) => {
+            await t.put("last", {
+              state,
+              delivered,
+              failed,
+              pinned,
+              pinFailed,
+            });
+            await t.delete(key);
+          });
+        } else await x.save();
+        return;
+      }
+      {
+        const last = await s.get<Data>("lastInput");
+        if (last && j.id >= 0 && last.id > j.id && j.at - last.at < 604800000)
+          throw new Review();
+        result = await handle(x, ui);
+      }
+      if ("effect" in j.steps)
+        await this.env.DB.prepare("DELETE FROM effects WHERE id=?")
+          .bind(j.id)
+          .run();
+    } catch (err) {
+      if (err instanceof Pause) {
+        j.due = err.until;
+        await x.save();
+        return;
+      }
+      if (!(err instanceof Review)) {
+        j.failures = (j.failures ?? 0) + 1;
+        if (!(err instanceof TypeError) || j.failures < 3) {
+          j.due =
+            Date.now() + Math.min(60000, 1000 * 2 ** Math.min(j.failures, 6));
+          await x.save();
+          return;
+        }
+      }
+      await s.put("review:" + j.id, {
+        id: j.id,
+        source: j.update.message?.message_id,
+        flight: j.flight,
+        at: j.at,
+      });
+      if (key === "broadcast") {
+        j.update.state = "review";
+        j.update.reported = true;
+        await x.save();
+        return;
+      }
+    }
+    await s.transaction(async (t) => {
+      if (result.ui) await t.put("ui", { ...result.ui, uid: j.uid });
+      if (result.broadcast) await t.put("broadcast", result.broadcast);
+      if (key !== "timeout") {
+        {
+          const last = await t.get<Data>("lastInput");
+          if (!last || last.id < j.id || j.at - last.at >= 604800000)
+            await t.put("lastInput", { id: j.id, at: j.at });
+        }
+        await t.put("expire:" + pad(Date.now() + ttl) + ":" + j.id, j.id);
+        await t.put("size", ((await t.get<number>("size")) ?? 1) - 1);
+      }
+      await t.delete([key, "active"]);
+    });
+  }
 }
 
 // A bounded, due-ordered queue per shard. A separate receipt key survives
 // deadline moves and prevents competing webhook deliveries from enqueuing twice.
-const ready=(j:Job)=>'due:'+pad(j.due)+':'+pad(j.id)
-export class Join extends DurableObject<Env>{
- async fetch(r:Request){
- const u=await r.json<Data>(),a=u.chat_join_request,at=Date.now()
- const {id,first_name,last_name,username,is_bot}=a.from
- const chat={id:a.chat.id,title:a.chat.title,username:a.chat.username}
- const update={chat_join_request:{from:{id,first_name,last_name,username,is_bot},chat,user_chat_id:a.user_chat_id}}
- const job:Job={id:u.update_id,uid:id,at,due:at,update,steps:{}}
- return this.ctx.storage.transaction(async t=>{
- if(await t.get('seen:'+job.id)){if(!await t.getAlarm()&&await first(t,'due:'))await wake(t,at);return reply()}
- const size=await t.get<number>('size')??0
- if(size>=512)return reply(503)
- await t.put({[ready(job)]:job,['seen:'+job.id]:true,size:size+1})
- await wake(t,at)
- return reply()
- })
- }
- async alarm(){
- const s=this.ctx.storage
- try{
- const now=Date.now()
- const pending=await s.list<Job>({prefix:'due:',end:'due:'+pad(now+1),limit:4})
- // Wait for every in-flight mutation before propagating a storage error.
- const settled=await Promise.allSettled([...pending].map(([k,j])=>this.process(k,j)))
- if(settled.some(v=>v.status==='rejected'))throw Error()
- const expired=await s.list<number>({prefix:'gc:',end:'gc:'+pad(now+1),limit:32})
- if(expired.size)await s.delete([...expired].flatMap(([key,id])=>[key,'seen:'+id]))
- await s.transaction(async t=>{
- const a=await first(t,'due:'),b=await first(t,'gc:')
- const due=Math.min(a?Number(a[0].slice(4,20)):Infinity,b?Number(b[0].slice(3,19)):Infinity)
- if(Number.isFinite(due))await wake(t,Math.max(Date.now(),due))
- })
- }catch{
- console.error('Join checkpoint unavailable')
- await s.setAlarm(Date.now()+5000)
- }
- }
- async process(key:string,j:Job){
- const s=this.ctx.storage,x=new Journal(this.env,s,key,j)
- try{
- await x.publish()
- if(j.due>Date.now())throw new Pause(j.due)
- await join(x)
- await this.env.DB.prepare('DELETE FROM effects WHERE id=?').bind(j.id).run()
- }catch(err){
- if(err instanceof Pause)j.due=err.until
- else{
- j.failures=(j.failures??0)+1
- j.due=Date.now()+Math.min(60000,1000*2**Math.min(j.failures,6))
- }
- await s.transaction(async t=>{await t.delete(key);await t.put(ready(j),j);await wake(t,j.due)})
- return
- }
- const until=Date.now()+ttl
- await s.transaction(async t=>{
- await t.delete(key)
- await t.put({'size':(await t.get<number>('size')??1)-1,['gc:'+pad(until)+':'+j.id]:j.id})
- })
- }
+const ready = (j: Job) => "due:" + pad(j.due) + ":" + pad(j.id);
+export class Join extends DurableObject<Env> {
+  async fetch(r: Request) {
+    if (new URL(r.url).pathname === "/repair") return repair(this.ctx.storage);
+    const u = await r.json<Data>(),
+      a = u.chat_join_request,
+      at = Date.now();
+    const { id, first_name, last_name, username, is_bot } = a.from;
+    const chat = {
+      id: a.chat.id,
+      title: a.chat.title,
+      username: a.chat.username,
+    };
+    const update = {
+      chat_join_request: {
+        from: { id, first_name, last_name, username, is_bot },
+        chat,
+        user_chat_id: a.user_chat_id,
+      },
+    };
+    const job: Job = {
+      id: u.update_id,
+      uid: id,
+      at,
+      due: at,
+      update,
+      steps: {},
+    };
+    return this.ctx.storage.transaction(async (t) => {
+      if (await t.get("seen:" + job.id)) {
+        if (!(await t.getAlarm()) && (await first(t, "due:")))
+          await wake(t, at);
+        return reply();
+      }
+      const size = (await t.get<number>("size")) ?? 0;
+      if (size >= 512) return reply(503);
+      await t.put({
+        [ready(job)]: job,
+        ["seen:" + job.id]: true,
+        size: size + 1,
+      });
+      await wake(t, at);
+      return reply();
+    });
+  }
+  async alarm() {
+    const s = this.ctx.storage;
+    try {
+      const now = Date.now();
+      const pending = await s.list<Job>({
+        prefix: "due:",
+        end: "due:" + pad(now + 1),
+        limit: 4,
+      });
+      // Wait for every in-flight mutation before propagating a storage error.
+      const settled = await Promise.allSettled(
+        [...pending].map(([k, j]) => this.process(k, j)),
+      );
+      if (settled.some((v) => v.status === "rejected")) throw Error();
+      const expired = await s.list<number>({
+        prefix: "gc:",
+        end: "gc:" + pad(now + 1),
+        limit: 32,
+      });
+      if (expired.size)
+        await s.delete(
+          [...expired].flatMap(([key, id]) => [key, "seen:" + id]),
+        );
+      await s.transaction(async (t) => {
+        const a = await first(t, "due:"),
+          b = await first(t, "gc:");
+        const due = Math.min(
+          a ? Number(a[0].slice(4, 20)) : Infinity,
+          b ? Number(b[0].slice(3, 19)) : Infinity,
+        );
+        if (Number.isFinite(due)) await wake(t, Math.max(Date.now(), due));
+      });
+    } catch {
+      console.error("Join checkpoint unavailable");
+      await s.setAlarm(Date.now() + 5000);
+    }
+  }
+  async process(key: string, j: Job) {
+    const s = this.ctx.storage,
+      x = new Journal(this.env, s, key, j);
+    try {
+      await x.publish();
+      if (j.due > Date.now()) throw new Pause(j.due);
+      await join(x);
+      await this.env.DB.prepare("DELETE FROM effects WHERE id=?")
+        .bind(j.id)
+        .run();
+    } catch (err) {
+      if (err instanceof Pause) j.due = err.until;
+      else {
+        j.failures = (j.failures ?? 0) + 1;
+        j.due =
+          Date.now() + Math.min(60000, 1000 * 2 ** Math.min(j.failures, 6));
+      }
+      await s.transaction(async (t) => {
+        await t.delete(key);
+        await t.put(ready(j), j);
+        await wake(t, j.due);
+      });
+      return;
+    }
+    const until = Date.now() + ttl;
+    await s.transaction(async (t) => {
+      await t.delete(key);
+      await t.put({
+        size: ((await t.get<number>("size")) ?? 1) - 1,
+        ["gc:" + pad(until) + ":" + j.id]: j.id,
+      });
+    });
+  }
 }
