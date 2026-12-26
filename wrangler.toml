@@ -1,0 +1,19 @@
+name = "joinbot-cloudflare"
+main = "src/index.ts"
+compatibility_date = "2026-12-17"
+workers_dev = false
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "ACTORS"
+class_name = "Actor"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Actor"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "joinbot"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
