@@ -83,7 +83,8 @@ export default {
     }
     if (url.pathname === "/initialize" && r.method === "POST") {
       if (e.RECOVERY_SECRET === e.WEBHOOK_SECRET || !matches(r.headers.get("X-Recovery-Secret"), e.RECOVERY_SECRET)) return reply(403);
-      return e.ACTORS.getByName("bot-info").fetch("https://internal/info", {method:"POST",body:JSON.stringify({time:Date.now()})});
+      const initialized = await e.ACTORS.getByName("bot-info").fetch("https://internal/info-init", {method:"POST",body:"{}"});
+      return reply(initialized.ok ? 200 : 503);
     }
     const recovery = url.pathname === "/recover";
     if (url.pathname !== "/telegram" && !recovery) return reply(404);
@@ -219,6 +220,9 @@ export class Actor extends DurableObject<Env> {
       // Serialize first-use initialization in the dedicated bot-info actor.
       const row = await readBotInfo(this.env);
       if (row) return Response.json(row);
+      if (this.infoRun) await this.infoRun;
+      const existing = await readBotInfo(this.env);
+      if (existing) return Response.json(existing);
       await enqueueInfo(this.s, Date.now(), true);
       await this.runInfo();
       const result = await readBotInfo(this.env);

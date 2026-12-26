@@ -2,7 +2,7 @@ import type { Data, Env } from "./ui";
 import { Pause, refusal, scopes } from "./journal";
 export const INFO_CRON = "30 18 * * *";
 const day = (time: number) => new Date(time + 19800000).toISOString().slice(0, 10);
-type Refresh = { day: string; due: number; gate?: Data; result?: Data };
+type Refresh = { day: string; due: number; gate?: Data; result?: Data; sending?: boolean };
 export async function enqueueInfo(s: DurableObjectStorage, time: number, initialize = false) {
   const date = day(time);
   await s.transaction(async t => {
@@ -16,6 +16,8 @@ export async function enqueueInfo(s: DurableObjectStorage, time: number, initial
 export async function refreshInfo(s: DurableObjectStorage, e: Env) {
   const p = await s.get<Refresh>("info:pending");
   if (!p) return;
+  // A crashed in-flight read is not repeated by the same daily trigger.
+  if (p.sending && !p.result) { await s.delete("info:pending"); return; }
   if (p.result) {
     await e.DB.prepare("INSERT INTO bot_info(id,doc,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc,updated_at=excluded.updated_at").bind(JSON.stringify(p.result),Date.now()).run();
     await s.delete("info:pending");
@@ -37,7 +39,7 @@ export async function refreshInfo(s: DurableObjectStorage, e: Env) {
   // Claim before sending: a lost result is not repeatedly fetched.
   await s.transaction(async t => {
     await t.put("info:last", p.day);
-    await t.delete("info:pending");
+    await t.put("info:pending", {...p,sending:true});
   });
   let r: Data, header: string | null;
   try {
@@ -49,7 +51,7 @@ export async function refreshInfo(s: DurableObjectStorage, e: Env) {
     r = await response.json<Data>();
     if (response.status === 429) r = {...r, ok:false,error_code:429};
     else if (!response.ok) r = {...r,ok:false};
-  } catch { console.error("Bot info refresh failed; retaining previous details."); return; }
+  } catch { await s.delete("info:pending"); console.error("Bot info refresh failed; retaining previous details."); return; }
   const wait = !r.ok && refusal(r,"getMe",{},Date.now(),header);
   if (wait) {
     await s.transaction(async t => {
@@ -61,6 +63,7 @@ export async function refreshInfo(s: DurableObjectStorage, e: Env) {
   }
   const m = r.result;
   if (!r.ok || !m?.is_bot || !Number.isSafeInteger(m.id) || String(m.id) !== e.BOT_TOKEN.split(":")[0] || typeof m.username !== "string" || !m.username || typeof m.first_name !== "string" || !m.first_name) {
+    await s.delete("info:pending");
     console.error("Bot info refresh rejected; retaining previous details."); return;
   }
   await s.put("info:pending", {...p,result:m});

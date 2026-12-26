@@ -733,3 +733,20 @@ test("no default photo still renders a valid start message", () => {
   const p=post({BOT_USERNAME:"test_bot",BOT_DISPLAY_NAME:"Test"}, {}, {id:11,first_name:"A"}, {id:11,type:"private"}, "start");
   assert.equal(p.method,"sendMessage"); assert.ok(p.payload.text); assert.equal(p.payload.photo,undefined);
 });
+
+test("first command bootstraps bot identity without a photo and a cold actor reuses D1", async (t) => {
+  const {actor,fire,control,calls,db,e}=fixture(t);
+  delete e.BOT_USERNAME; delete e.BOT_DISPLAY_NAME; delete e.DEFAULT_PHOTO_ID;
+  const infoStore=new Store(), infoActor=new Actor({storage:infoStore},e);
+  const get=e.ACTORS.getByName;
+  e.ACTORS.getByName=(name)=>name==="bot-info"?{fetch:(url,init)=>infoActor.fetch(new Request(url,init))}:get(name);
+  control.fn=(method)=>method==="getMe"?{ok:true,result:{id:1,is_bot:true,first_name:"New Bot",username:"new_bot"}}:undefined;
+  await actor(Actor).fetch(request(message(1,"/start"))); await fire(Actor);
+  assert.equal(calls.filter(c=>c.method==="getMe").length,1);
+  assert.ok(calls.some(c=>c.method==="sendMessage"));
+  assert.equal(JSON.parse(db.prepare("SELECT doc FROM bot_info WHERE id=1").get().doc).username,"new_bot");
+  const cold=new Actor({storage:infoStore},e);
+  const initialized=await cold.fetch(new Request("https://internal/info-init",{method:"POST",body:"{}"}));
+  assert.equal(initialized.status,200);
+  assert.equal(calls.filter(c=>c.method==="getMe").length,1);
+});
