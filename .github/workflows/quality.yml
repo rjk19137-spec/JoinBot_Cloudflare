@@ -22,4 +22,10 @@ jobs:
       - run: npm ci
       - run: npm run type:quality
       - run: npm run audit
-      - run: npm run format:check
+      - name: Verify formatting
+        run: |
+          if ! npm run format:check; then
+            npm run format
+            git diff -- src tests
+            exit 1
+          fi
