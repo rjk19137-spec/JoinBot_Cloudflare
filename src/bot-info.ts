@@ -51,6 +51,7 @@ export async function refreshInfo(s: DurableObjectStorage, e: Env) {
       await t.put("info:pending",{...p,due:wait.until,gate:wait});
       await t.setAlarm(wait.until);
     });
+    await gate(wait);
     return;
   }
   const m = r.result;
@@ -64,15 +65,15 @@ let cached: {db:D1Database; token:string; until:number; data:Data} | undefined;
 export async function withBotInfo(e: Env): Promise<Env> {
   const now = Date.now();
   if (!cached || cached.db !== e.DB || cached.token !== e.BOT_TOKEN || cached.until <= now) {
-    let row: {doc:string} | null;
-    try { row = await e.DB.prepare("SELECT doc FROM bot_info WHERE id=1").first<{doc:string}>(); }
+    let row: {doc:string; updated_at:number} | null;
+    try { row = await e.DB.prepare("SELECT doc,updated_at FROM bot_info WHERE id=1").first<{doc:string;updated_at:number}>(); }
     catch (err) { if (e.BOT_USERNAME && e.BOT_DISPLAY_NAME) return e; throw err; }
     if (!row) {
       if (e.BOT_USERNAME && e.BOT_DISPLAY_NAME) return e;
       throw Error("Bot information is not initialized");
     }
     const data = JSON.parse(row.doc);
-    cached = {db:e.DB,token:e.BOT_TOKEN,until: Math.floor((now+19800000)/86400000)*86400000+86400000-19800000, data};
+    cached = {db:e.DB,token:e.BOT_TOKEN,until: day(row.updated_at) === day(now) ? Math.floor((now+19800000)/86400000)*86400000+86400000-19800000 : now, data};
   }
   return {...e,BOT_USERNAME:cached.data.username,BOT_DISPLAY_NAME:cached.data.first_name};
 }

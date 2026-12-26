@@ -3,6 +3,7 @@ main = "src/index.ts"
 compatibility_date = "2026-12-17"
 workers_dev = true
 preview_urls = false
+keep_vars = true
 
 [[durable_objects.bindings]]
 name = "ACTORS"
@@ -28,3 +29,12 @@ new_sqlite_classes = ["Join"]
 
 [triggers]
 crons = ["30 18 * * *"]
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true

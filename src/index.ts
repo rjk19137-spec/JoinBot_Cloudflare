@@ -89,7 +89,10 @@ export default {
     const recovery = url.pathname === "/recover";
     if (url.pathname !== "/telegram" && !recovery) return reply(404);
     if (r.method !== "POST") return reply(405);
-    if (!configured) return reply(503);
+    if (!configured) {
+      console.error("Webhook configuration incomplete (required bindings missing).");
+      return reply(503);
+    }
     if (recovery) {
       if (
         e.RECOVERY_SECRET === e.WEBHOOK_SECRET ||

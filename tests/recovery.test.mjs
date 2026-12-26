@@ -114,6 +114,7 @@ const job = (u = message()) => ({
 function fixture(t) {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync("migrations/0001.sql", "utf8"));
+  db.exec(readFileSync("migrations/0002_bot_info.sql", "utf8"));
   t.after(() => db.close());
   const calls = [],
     s = new Store(),
@@ -713,4 +714,17 @@ test("join alarm failure does not postpone an earlier scheduled wake", async (t)
   j.process = async () => { await s.setAlarm(1100); throw Error("storage"); };
   await j.alarm();
   assert.equal(s.at, 1100);
+});
+
+test("daily identity refresh is persisted and duplicate same-day triggers do not call Telegram", async (t) => {
+  const {actor,fire,control,calls,db}=fixture(t);
+  const now=Date.UTC(2026,11,26,18,30);
+  t.mock.method(Date,"now",()=>now);
+  control.fn=(method)=>method==="getMe"?{ok:true,result:{id:1,is_bot:true,first_name:"Updated",username:"updated_bot"}}:undefined;
+  const trigger=()=>actor(Actor).fetch(new Request("https://internal/info",{method:"POST",body:JSON.stringify({time:now})}));
+  await trigger(); await trigger(); await fire(Actor);
+  assert.equal(calls.filter(c=>c.method==="getMe").length,1);
+  assert.equal(JSON.parse(db.prepare("SELECT doc FROM bot_info WHERE id=1").get().doc).username,"updated_bot");
+  await trigger(); await fire(Actor);
+  assert.equal(calls.filter(c=>c.method==="getMe").length,1);
 });
