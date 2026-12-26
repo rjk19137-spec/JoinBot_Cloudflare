@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { cmd, owner, type Data, type Env } from "./ui";
 import {route,isObject} from "./protocol";
 export {route};
-import { Journal, GateBatch, Pause, Review, type Job, cancelled } from "./journal";
+import { Journal, GateBatch, Pause, Review, CheckpointUncertain, type Job, cancelled } from "./journal";
 import { join, handle, type Result } from "./handlers";
 import { broadcast } from "./broadcast";
 import { INFO_CRON, enqueueInfo, refreshInfo, readBotInfo } from "./bot-info";
@@ -397,6 +397,7 @@ export class Actor extends DurableObject<Env> {
           .bind(j.id)
           .run();
     } catch (err) {
+      if(err instanceof CheckpointUncertain)throw err;
       if (err instanceof Pause) {
         j.due = err.until;
         await x.save();

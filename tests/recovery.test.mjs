@@ -996,3 +996,23 @@ test("unknown recipient never discards another recipient's confirmed FloodWait",
   assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,8);
   assert.equal(f.calls.filter(c=>c.method==="pinChatMessage"&&c.p.chat_id==="2").length,2);
 });
+
+test("broadcast lost aggregate acknowledgement reloads checkpoint instead of duplicating counts",async(t)=>{
+  const f=fixture(t),j=batch(f,8);
+  j.update.parallel=true;
+  const txn=f.s.transaction.bind(f.s);
+  let lost=false;
+  f.s.transaction=async fn=>{
+    const before=f.s.map.has("broadcast-item:1:1");
+    const out=await txn(fn);
+    if(before&&!f.s.map.has("broadcast-item:1:1")&&!lost){lost=true;throw Error("lost durable acknowledgement");}
+    return out;
+  };
+  await f.s.put("broadcast",j);
+  await f.fire(Actor);
+  assert.equal(lost,true);
+  assert.equal((await f.s.get("broadcast")).update.delivered,4);
+  for(let i=0;i<8&&await f.s.get("broadcast");i++)await f.fire(Actor);
+  assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,8);
+  assert.equal((await f.s.get("last")).delivered,8);
+});

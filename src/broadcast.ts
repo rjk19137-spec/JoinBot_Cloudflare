@@ -1,4 +1,4 @@
-import { Journal, GateBatch, Pause, cancelled, type Job } from "./journal";
+import { Journal, GateBatch, Pause, CheckpointUncertain, cancelled, type Job } from "./journal";
 import { owner } from "./ui";
 import { summary } from "./handlers";
 // Keep confirmed server message IDs in bounded pages. A crash between the
@@ -11,7 +11,8 @@ async function proof(x: Journal) {
     "expire:" + String(Date.now() + 172800000).padStart(16, "0") + ":" + name;
   const receipts=b.receipts;
   delete b.receipts;
-  await x.s.put({[name]:receipts,[expires]:name,[x.key]:x.j});
+  try{await x.s.put({[name]:receipts,[expires]:name,[x.key]:x.j});}
+  catch{throw new CheckpointUncertain();}
 }
 // V2 broadcasts retain one durable journal per recipient. The parent advances
 // only after the bounded group settles; the aggregate and item removal are
@@ -77,10 +78,12 @@ async function parallelGroup(x:Journal,stop=false) {
   if(stop)b.state="cancelled";
   else if(!b.page.length&&b.cursor>=b.high)b.state=(b.unresolved||b.pinUnresolved)?"review":"completed";
   j.due=0;
-  await s.transaction(async t=>{
-    await t.put({[x.key]:j,...reviews});
-    await t.delete(keys);
-  });
+  try{
+    await s.transaction(async t=>{
+      await t.put({[x.key]:j,...reviews});
+      await t.delete(keys);
+    });
+  }catch{throw new CheckpointUncertain();}
 }
 export async function broadcast(x: Journal) {
   const { j, s, e } = x,

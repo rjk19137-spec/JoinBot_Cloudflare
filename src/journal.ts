@@ -4,6 +4,9 @@ export class Pause extends Error {
   constructor(public until: number) {super("Waiting for durable deadline");this.name="Pause";}
 }
 export class Review extends Error {constructor(){super("Operation requires review");this.name="Review";}}
+// Durable commit may have succeeded despite a lost acknowledgment. Reload the
+// persisted job; never overwrite it with the pre-commit in-memory snapshot.
+export class CheckpointUncertain extends Error {constructor(){super("Reload durable checkpoint");this.name="CheckpointUncertain";}}
 export type MutationReceipt={ok?:boolean;mid?:number;unknown?:boolean;replace?:boolean};
 export type Flight={key:string;method:string;chat?:string|number;user?:number;message?:number;time?:number};
 export type Job = {
