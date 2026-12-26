@@ -13,7 +13,6 @@ The original Python implementation and comparison tests are preserved in the [pi
 | Private chats | /start | Show the welcome post and register the user. About and Back edit the post. |
 | Owners | /settings | Open the Start and Join settings pages. |
 | Owners | /setstart | Set or preview the caption, choose an image or GIF, edit four URL slots or toggle About. |
-| Owners | /default | Reset Start caption, media and buttons. Preserve About and Join settings. |
 | Owners | /joinmessage | Save, preview or remove the optional post-approval message. |
 | Owners | /empty | Remove only the Join message. |
 | Owners | /broadcast, /pbroadcast | Supply the source within 30 seconds. The second command also pins each successful copy. |

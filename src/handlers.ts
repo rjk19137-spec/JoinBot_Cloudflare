@@ -280,29 +280,10 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
         next.public = "about:open";
         break;
       }
-      case "/default":
       case "/empty": {
-        const reset = command === "/default";
-        if (
-          !(await change(
-            reset
-              ? {
-                  caption: null,
-                  media: null,
-                  b1: null,
-                  b2: null,
-                  b3: null,
-                  b4: null,
-                }
-              : { join: null },
-          ))
-        )
+        if (!(await change({ join: null })))
           return warn("Settings changed. Please retry the command.");
-        r = await say(
-          reset
-            ? "✨ The default welcome message has been restored."
-            : "✨ The saved join message has been disabled.",
-        );
+        r = await say("✨ The saved join message has been disabled.");
         break;
       }
       case "/commands":

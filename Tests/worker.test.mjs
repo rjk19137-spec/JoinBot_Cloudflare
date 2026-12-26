@@ -67,7 +67,6 @@ test("workerd with real SQLite DO alarms and D1", async (t) => {
       "settings",
       "cancel",
       "commands",
-      "default",
       "empty",
       "anything",
     ])
@@ -245,20 +244,23 @@ test("workerd with real SQLite DO alarms and D1", async (t) => {
       await press(await press(r, "start"), "toggle");
     },
   );
-  await t.test("join save, preview, scoped resets preserve About", async () => {
+  await t.test("removed command and scoped Join reset", async () => {
     const a = await command("joinmessage");
     assert.ok(!button(a, "settings"));
     await press(a, "setJoin", "sendMessage");
     const b = await step(msg("Custom {mention}"), "editMessageText");
     const p = await press(b, "preview", "sendMessage");
     assert.equal(p.p.text, "Custom A😀");
-    await command("default");
-    assert.deepEqual(await config(), {
-      about: false,
-      join: { text: "Custom {mention}" },
-    });
+    const before = await config();
+    assert.ok(before.b2);
+    assert.equal(await send(msg("/default")), 200);
+    const menu = await command("commands");
+    assert.ok(!menu.p.text.includes("/default"));
+    assert.deepEqual(await config(), before);
     await command("empty");
-    assert.deepEqual(await config(), { about: false });
+    const { join, ...start } = before;
+    assert.equal(join.text, "Custom {mention}");
+    assert.deepEqual(await config(), start);
   });
   await t.test("owner commands and statistics", async () => {
     assert.match((await command("commands")).p.text, /\/pbroadcast/);

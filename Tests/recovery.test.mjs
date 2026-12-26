@@ -343,7 +343,7 @@ test("late input never mutates a newer editor", async (t) => {
   const { actor, fire, calls, s } = fixture(t);
   await actor(Actor).fetch(request(message(5)));
   await fire(Actor);
-  await actor(Actor).fetch(request(message(2, "/default")));
+  await actor(Actor).fetch(request(message(2, "/empty")));
   await fire(Actor);
   assert.equal(calls.length, 2);
   assert.ok(await s.get("review:2"));
@@ -490,7 +490,8 @@ test("menu cleanup and fail-closed webhook registration", () => {
   assert.equal(m[0][1].commands.length, 1);
   assert.equal(m.length, 4);
   assert.equal(m[1][1].scope.chat_id, "33");
-  assert.equal(m[2][1].commands.length, 11);
+  assert.equal(m[2][1].commands.length, 10);
+  assert.ok(!m[2][1].commands.some((c) => c.command === "default"));
   assert.throws(() => registration("http://x/telegram", "a".repeat(32)));
   assert.equal(
     registration("https://x/telegram", "a".repeat(32)).drop_pending_updates,
