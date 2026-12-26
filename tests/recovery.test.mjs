@@ -728,3 +728,8 @@ test("daily identity refresh is persisted and duplicate same-day triggers do not
   await trigger(); await fire(Actor);
   assert.equal(calls.filter(c=>c.method==="getMe").length,1);
 });
+
+test("no default photo still renders a valid start message", () => {
+  const p=post({BOT_USERNAME:"test_bot",BOT_DISPLAY_NAME:"Test"}, {}, {id:11,first_name:"A"}, {id:11,type:"private"}, "start");
+  assert.equal(p.method,"sendMessage"); assert.ok(p.payload.text); assert.equal(p.payload.photo,undefined);
+});

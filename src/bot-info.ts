@@ -1,14 +1,14 @@
 import type { Data, Env } from "./ui";
-import { refusal, scopes } from "./journal";
+import { Pause, refusal, scopes } from "./journal";
 export const INFO_CRON = "30 18 * * *";
 const day = (time: number) => new Date(time + 19800000).toISOString().slice(0, 10);
-type Refresh = { day: string; due: number; gate?: Data };
-export async function enqueueInfo(s: DurableObjectStorage, time: number) {
+type Refresh = { day: string; due: number; gate?: Data; result?: Data };
+export async function enqueueInfo(s: DurableObjectStorage, time: number, initialize = false) {
   const date = day(time);
   await s.transaction(async t => {
     const last = await t.get<string>("info:last");
     const pending = await t.get<Refresh>("info:pending");
-    if ((last && last >= date) || pending) return;
+    if ((!initialize && last && last >= date) || pending) return;
     await t.put("info:pending", { day: date, due: Date.now() });
     await t.setAlarm(Date.now());
   });
@@ -16,6 +16,11 @@ export async function enqueueInfo(s: DurableObjectStorage, time: number) {
 export async function refreshInfo(s: DurableObjectStorage, e: Env) {
   const p = await s.get<Refresh>("info:pending");
   if (!p) return;
+  if (p.result) {
+    await e.DB.prepare("INSERT INTO bot_info(id,doc,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc,updated_at=excluded.updated_at").bind(JSON.stringify(p.result),Date.now()).run();
+    await s.delete("info:pending");
+    return;
+  }
   const limits = e.ACTORS.getByName("limits");
   const gate = async (data: Data) => {
     const r = await limits.fetch("https://internal/limits", {method:"POST", body:JSON.stringify(data)});
@@ -28,7 +33,7 @@ export async function refreshInfo(s: DurableObjectStorage, e: Env) {
     await s.put("info:pending", p);
   }
   const due = Math.max(p.due, await gate({keys:scopes("getMe")}));
-  if (due > Date.now()) { await s.setAlarm(due); return; }
+  if (due > Date.now()) { await s.put("info:pending", {...p,due}); await s.setAlarm(due); return; }
   // Claim before sending: a lost result is not repeatedly fetched.
   await s.transaction(async t => {
     await t.put("info:last", p.day);
@@ -58,22 +63,35 @@ export async function refreshInfo(s: DurableObjectStorage, e: Env) {
   if (!r.ok || !m?.is_bot || !Number.isSafeInteger(m.id) || String(m.id) !== e.BOT_TOKEN.split(":")[0] || typeof m.username !== "string" || !m.username || typeof m.first_name !== "string" || !m.first_name) {
     console.error("Bot info refresh rejected; retaining previous details."); return;
   }
+  await s.put("info:pending", {...p,result:m});
   await e.DB.prepare("INSERT INTO bot_info(id,doc,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc,updated_at=excluded.updated_at").bind(JSON.stringify(m),Date.now()).run();
+  await s.delete("info:pending");
 }
-// Cache only locally until the next scheduled refresh, without a timer.
+export async function readBotInfo(e: Env) {
+  const row = await e.DB.prepare("SELECT doc,updated_at FROM bot_info WHERE id=1").first<{doc:string;updated_at:number}>();
+  if (!row) return null;
+  const data = JSON.parse(row.doc);
+  if (String(data.id) !== e.BOT_TOKEN.split(":")[0] || !data.username || !data.first_name) return null;
+  return {data,updated_at:row.updated_at};
+}
+// Only active work reads the cache. No polling or startup request on redeploy.
 let cached: {db:D1Database; token:string; until:number; data:Data} | undefined;
 export async function withBotInfo(e: Env): Promise<Env> {
   const now = Date.now();
   if (!cached || cached.db !== e.DB || cached.token !== e.BOT_TOKEN || cached.until <= now) {
-    let row: {doc:string; updated_at:number} | null;
-    try { row = await e.DB.prepare("SELECT doc,updated_at FROM bot_info WHERE id=1").first<{doc:string;updated_at:number}>(); }
+    let row: Awaited<ReturnType<typeof readBotInfo>>;
+    try { row = await readBotInfo(e); }
     catch (err) { if (e.BOT_USERNAME && e.BOT_DISPLAY_NAME) return e; throw err; }
     if (!row) {
       if (e.BOT_USERNAME && e.BOT_DISPLAY_NAME) return e;
-      throw Error("Bot information is not initialized");
+      const response = await e.ACTORS.getByName("bot-info").fetch("https://internal/info-init", {method:"POST",body:"{}"});
+      if (!response.ok) {
+        const pending = await response.json<{due:number}>();
+        throw new Pause(Math.max(Date.now(),pending.due));
+      }
+      row = await response.json<{data:Data;updated_at:number}>();
     }
-    const data = JSON.parse(row.doc);
-    cached = {db:e.DB,token:e.BOT_TOKEN,until: day(row.updated_at) === day(now) ? Math.floor((now+19800000)/86400000)*86400000+86400000-19800000 : now, data};
+    cached = {db:e.DB,token:e.BOT_TOKEN,until: day(row.updated_at) === day(now) ? Math.floor((now+19800000)/86400000)*86400000+86400000-19800000 : now+30000, data:row.data};
   }
   return {...e,BOT_USERNAME:cached.data.username,BOT_DISPLAY_NAME:cached.data.first_name};
 }

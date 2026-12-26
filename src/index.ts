@@ -3,7 +3,7 @@ import { cmd, owner, type Data, type Env } from "./ui";
 import { Journal, Pause, Review, type Job, cancelled } from "./journal";
 import { join, handle, type Result } from "./handlers";
 import { broadcast } from "./broadcast";
-import { INFO_CRON, enqueueInfo, refreshInfo } from "./bot-info";
+import { INFO_CRON, enqueueInfo, refreshInfo, readBotInfo } from "./bot-info";
 const reply = (status = 200) => new Response(null, { status });
 const id = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
 const ttl = 172800000;
@@ -68,8 +68,7 @@ export default {
     const configured =
       e.WEBHOOK_SECRET?.length >= 32 &&
       e.BOT_TOKEN &&
-      e.OWNER_IDS &&
-      e.DEFAULT_PHOTO_ID;
+      e.OWNER_IDS;
     if (url.pathname === "/health" && r.method === "GET") {
       if (!configured) return reply(503);
       try {
@@ -204,12 +203,28 @@ export class Actor extends DurableObject<Env> {
   get s() {
     return this.ctx.storage;
   }
+  private infoRun?: Promise<void>;
+  private runInfo() {
+    if (!this.infoRun) this.infoRun = refreshInfo(this.s, this.env).finally(() => { this.infoRun = undefined; });
+    return this.infoRun;
+  }
   async fetch(r: Request) {
     if (new URL(r.url).pathname === "/repair") return repair(this.ctx.storage);
     const u = await r.json<Data>();
     if (new URL(r.url).pathname === "/info") {
       await enqueueInfo(this.s, u.time);
       return reply();
+    }
+    if (new URL(r.url).pathname === "/info-init") {
+      // Serialize first-use initialization in the dedicated bot-info actor.
+      const row = await readBotInfo(this.env);
+      if (row) return Response.json(row);
+      await enqueueInfo(this.s, Date.now(), true);
+      await this.runInfo();
+      const result = await readBotInfo(this.env);
+      if (result) return Response.json(result);
+      const pending = await this.s.get<{due:number}>("info:pending");
+      return Response.json({due:pending?.due ?? Date.now()+1000}, {status:503});
     }
     if (new URL(r.url).pathname === "/limits") {
       if (u.keys) {
@@ -254,7 +269,7 @@ export class Actor extends DurableObject<Env> {
   }
   async alarm() {
     try {
-      if (await this.s.get("info:pending")) { await refreshInfo(this.s, this.env); return; }
+      if (await this.s.get("info:pending")) { await this.runInfo(); return; }
       await this.tick();
     } catch {
       console.error("Actor storage or execution failure. Retrying checkpoint.");

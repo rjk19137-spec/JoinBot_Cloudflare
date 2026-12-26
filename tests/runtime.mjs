@@ -75,6 +75,7 @@ export async function runtime(options = {}) {
       .replace(/^--.*$/gm, "")
       .replace(/CREATE TRIGGER[^]*?END;/g, (v) => v.replaceAll("\n", " "));
     await db.exec(sql.trim());
+    await db.exec(readFileSync("migrations/0002_bot_info.sql", "utf8").trim());
     const send = async (u, headers = {}, method = "POST") =>
       (
         await mf.dispatchFetch("https://local/telegram", {

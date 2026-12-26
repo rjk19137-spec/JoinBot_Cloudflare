@@ -10,7 +10,7 @@ export interface Env {
   OWNER_IDS: string;
   BOT_USERNAME: string;
   BOT_DISPLAY_NAME: string;
-  DEFAULT_PHOTO_ID: string;
+  DEFAULT_PHOTO_ID?: string;
 }
 export const owner = (e: Env, id: number) =>
   e.OWNER_IDS.split(/[,;\s]+/).includes(String(id));
@@ -161,7 +161,7 @@ export function post(
   const d = join ? c.join : c.caption;
   const file = join
     ? d
-    : (c.media ?? { kind: "photo", file: e.DEFAULT_PHOTO_ID });
+    : (c.media ?? (e.DEFAULT_PHOTO_ID ? { kind: "photo", file: e.DEFAULT_PHOTO_ID } : {}));
   const k = edit ? Object.keys(media).find((k) => edit[k]) : file.kind;
   const html = info || !d;
   const r = render(
