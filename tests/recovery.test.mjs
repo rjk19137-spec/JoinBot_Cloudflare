@@ -870,3 +870,44 @@ test("parallel ambiguous recipient remains in review without replay",async(t)=>{
   const count=f.calls.length;await f.fire(Actor);
   assert.equal(f.calls.length,count);
 });
+
+test("failed owner menu reconciles on owner contact and leaves verified scopes unchanged",async(t)=>{
+  const f=fixture(t);
+  await f.s.put("activation:done","registered");
+  const menus=new Map();
+  let fail=true;
+  f.control.fn=(method,p)=>{
+    const key=JSON.stringify(p.scope);
+    if(method==="setMyCommands"){
+      if(p.scope.chat_id===22&&fail)return {ok:false,error_code:400};
+      menus.set(key,p.commands);return {ok:true,result:true};
+    }
+    if(method==="getMyCommands")return {ok:true,result:menus.get(key)??[]};
+    if(method==="deleteMyCommands"){menus.delete(key);return {ok:true,result:true};}
+  };
+  const trigger=owner=>f.actor(Actor).fetch(new Request("https://internal/activation",{method:"POST",body:JSON.stringify({owner})}));
+  await trigger("11");for(let i=0;i<8;i++)await f.fire(Actor);
+  assert.equal(JSON.parse(f.db.prepare("SELECT doc FROM bot_menu").get().doc)["22"],"rejected_400");
+  assert.equal(await f.s.get("menu:done"),false);
+  const first=f.calls.length;
+  await trigger("11");await f.fire(Actor);
+  assert.equal(f.calls.length,first);
+  fail=false;await trigger("22");for(let i=0;i<4;i++)await f.fire(Actor);
+  assert.equal(JSON.parse(f.db.prepare("SELECT doc FROM bot_menu").get().doc)["22"],"verified");
+  assert.equal(await f.s.get("menu:done"),true);
+  f.e.OWNER_IDS="11";
+  await trigger("11");for(let i=0;i<8;i++)await f.fire(Actor);
+  assert.ok(f.calls.some(x=>x.method==="deleteMyCommands"&&x.p.scope.chat_id===22));
+  assert.equal(JSON.parse(f.db.prepare("SELECT doc FROM bot_menu").get().doc)["22"],"removed");
+});
+test("batched rate check preserves independent deadlines and exact global gate",async(t)=>{
+  const f=fixture(t),a=new Actor({storage:f.limits},f.e);
+  const now=Date.now();
+  const send=data=>a.fetch(new Request("https://internal/limits",{method:"POST",body:JSON.stringify(data)}));
+  await send({key:"chat:11",until:now+60000});
+  await send({key:"bot",until:now+10000});
+  const r=await send({checks:[["bot","chat:11"],["bot","chat:22"],["method"]]});
+  assert.deepEqual(await r.json(),[now+60000,now+10000,0]);
+  await send({key:"chat:11",until:now+5000});
+  assert.equal(Number(await (await send({keys:["chat:11"]})).text()),now+60000);
+});

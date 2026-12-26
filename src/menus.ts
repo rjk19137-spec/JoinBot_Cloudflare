@@ -1,12 +1,35 @@
 import type { Data, Env } from "./ui";
 import { refusal, scopes } from "./journal";
 import commands from "../scripts/menu.json";
-type Setup = { index:number; owners:string[]; due:number; results:Data; gate?:Data; sending?:boolean; verify?:boolean };
-export async function enqueueMenus(s:DurableObjectStorage,e:Env) {
+type Task = {uid:string; remove?:boolean};
+type MenuState = {signature:string;owners:string[];results:Data};
+type Setup = {index:number;owners:string[];due:number;results:Data;tasks?:Task[];signature?:string;gate?:Data;sending?:boolean;verify?:boolean};
+const validId=(x:string)=>/^[1-9]\d{0,18}$/.test(x)&&Number.isSafeInteger(Number(x));
+const ownersOf=(e:Env)=>[...new Set(e.OWNER_IDS.split(/[,;\s]+/).filter(validId))].sort();
+const signatureOf=(owners:string[])=>JSON.stringify({owners,commands});
+export async function enqueueMenus(s:DurableObjectStorage,e:Env,requestedOwner?:string) {
+  const owners=ownersOf(e),signature=signatureOf(owners);
+  if(requestedOwner&&!owners.includes(requestedOwner))return;
+  if(await s.get("menu:pending"))return;
+  const initial=await s.get<MenuState>("menu:state");
+  // Migrate the previous boolean marker and audit row without losing failures.
+  let legacy:Data={};
+  if(!initial){
+    const row=await e.DB.prepare("SELECT doc FROM bot_menu WHERE id=1").first<{doc:string}>();
+    try{legacy=row?JSON.parse(row.doc):{};}catch{legacy={};}
+  }
   await s.transaction(async t=>{
-    if(await t.get("menu:done") || await t.get("menu:pending")) return;
-    const owners=[...new Set(e.OWNER_IDS.split(/[,;\s]+/).filter(x=>/^[1-9]\d{0,18}$/.test(x)))];
-    await t.put("menu:pending",{index:0,owners,due:Date.now(),results:{}});
+    if(await t.get("menu:pending"))return;
+    const state=await t.get<MenuState>("menu:state");
+    const results={...(state?.results??legacy)};
+    const same=state?.signature===signature;
+    const prior=new Set([...(state?.owners??[]),...Object.keys(results).filter(validId)]);
+    const tasks:Task[]=[];
+    for(const uid of prior)if(!owners.includes(uid)&&results[uid]!=="removed")tasks.push({uid,remove:true});
+    if(!same||results.default!=="verified")tasks.push({uid:"default"});
+    for(const uid of owners)if(!same || (results[uid]!=="verified"&&(!requestedOwner||requestedOwner===uid)))tasks.push({uid});
+    if(!tasks.length)return;
+    await t.put("menu:pending",{index:0,owners,signature,tasks,due:Date.now(),results});
     await t.setAlarm(Date.now());
   });
 }
@@ -14,39 +37,46 @@ export async function runMenus(s:DurableObjectStorage,e:Env) {
   const p=await s.get<Setup>("menu:pending");
   if(!p)return;
   if(p.due>Date.now()){await s.setAlarm(p.due);return;}
-  if(p.index>p.owners.length){
+  // In-flight v1 setup remains readable and completes in its original order.
+  const tasks=p.tasks??[{uid:"default"},...p.owners.map(uid=>({uid}))];
+  if(p.index>=tasks.length){
     await e.DB.prepare("INSERT INTO bot_menu(id,doc,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc,updated_at=excluded.updated_at").bind(JSON.stringify(p.results),Date.now()).run();
-    await s.transaction(async t=>{await t.put("menu:done",true);await t.delete("menu:pending");});
-    console.info("Command menu setup finished");
+    const complete=p.results.default==="verified"&&p.owners.every(uid=>p.results[uid]==="verified")&&Object.keys(p.results).filter(validId).every(uid=>p.owners.includes(uid)||p.results[uid]==="removed");
+    await s.transaction(async t=>{
+      await t.put({"menu:done":complete,"menu:state":{signature:p.signature??signatureOf(p.owners),owners:p.owners,results:p.results}});
+      await t.delete("menu:pending");
+    });
+    console.info("Command menu setup finished",{complete,verified:Object.values(p.results).filter(v=>v==="verified").length,removed:Object.values(p.results).filter(v=>v==="removed").length});
     return;
   }
-  const uid=p.index?p.owners[p.index-1]:"default";
-  const scope=p.index?{type:"chat",chat_id:uid}:{type:"default"};
-  const expected=p.index?commands:commands.slice(0,1);
+  const task:Task=tasks[p.index],uid=task.uid;
+  const scope=uid==="default"?{type:"default"}:{type:"chat",chat_id:Number(uid)};
+  const expected=task.remove?[]:uid==="default"?commands.slice(0,1):commands;
   const save=async(next:Setup)=>{await s.transaction(async t=>{await t.put("menu:pending",next);await t.setAlarm(next.due);});};
   const advance=async(status:string)=>save({...p,index:p.index+1,results:{...p.results,[uid]:status},due:Date.now(),sending:false,verify:false,gate:undefined});
-  // Verify a potentially completed idempotent menu write rather than blindly repeating it.
-  const method=p.verify||p.sending?"getMyCommands":"setMyCommands";
+  const method=p.verify||p.sending?"getMyCommands":task.remove?"deleteMyCommands":"setMyCommands";
   const limits=e.ACTORS.getByName("limits");
   const gate=async(data:Data)=>{const r=await limits.fetch("https://internal/limits",{method:"POST",body:JSON.stringify(data)});if(!r.ok)throw Error("Menu gate unavailable");return Number(await r.text());};
   if(p.gate){await gate(p.gate);delete p.gate;await s.put("menu:pending",p);}
   const due=await gate({keys:scopes(method)});
   if(due>Date.now())return save({...p,due});
-  if(method==="setMyCommands")await s.put("menu:pending",{...p,sending:true});
+  if(method!=="getMyCommands")await s.put("menu:pending",{...p,sending:true});
   let r:Data,header:string|null;
   try{
     const res=await fetch("https://api.telegram.org/bot"+e.BOT_TOKEN+"/"+method,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(method==="setMyCommands"?{scope,commands:expected}:{scope}),redirect:"manual",signal:AbortSignal.timeout(15000)});
     header=res.headers.get("Retry-After");r=await res.json<Data>();
     if(res.status===429)r={...r,ok:false,error_code:429};else if(!res.ok)r={...r,ok:false};
   }catch{
-    if(method==="setMyCommands")return save({...p,verify:true,sending:false,due:Date.now()});
+    if(method!=="getMyCommands")return save({...p,verify:true,sending:false,due:Date.now()});
     return advance("unconfirmed");
   }
   const wait=!r.ok&&refusal(r,method,{},Date.now(),header);
   if(wait){await save({...p,sending:false,verify:method==="getMyCommands",gate:wait,due:wait.until});await gate(wait);return;}
-  if(method==="setMyCommands"){
+  if(method!=="getMyCommands"){
     if(r.ok&&r.result===true)return save({...p,sending:false,verify:true,due:Date.now()});
+    console.warn("Telegram command menu rejected",{method,code:Number.isSafeInteger(r.error_code)?r.error_code:0,scope:uid==="default"?"default":"owner"});
     return advance("rejected_"+String(r.error_code??"unknown"));
   }
-  return advance(r.ok&&Array.isArray(r.result)&&r.result.length===expected.length&&r.result.every((x:Data,i:number)=>x.command===expected[i].command&&x.description===expected[i].description)?"verified":"unconfirmed");
+  const confirmed=r.ok&&Array.isArray(r.result)&&r.result.length===expected.length&&r.result.every((x:Data,i:number)=>x.command===expected[i].command&&x.description===expected[i].description);
+  return advance(confirmed?(task.remove?"removed":"verified"):"unconfirmed");
 }

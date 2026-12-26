@@ -16,11 +16,20 @@ export async function enqueueInfo(s: DurableObjectStorage, time: number, initial
 export async function refreshInfo(s: DurableObjectStorage, e: Env) {
   const p = await s.get<Refresh>("info:pending");
   if (!p) return;
+  const fail=async(code:number)=>{
+    await s.transaction(async t=>{
+      const old=await t.get<Data>("info:failure");
+      const count=Math.min(6,(old?.count??0)+1);
+      await t.put("info:failure",{code,count,due:Date.now()+Math.min(60000,1000*2**count)});
+      await t.delete("info:pending");
+    });
+    console.warn("Bot information refresh failed",{code});
+  };
   // A crashed in-flight read is not repeated by the same daily trigger.
-  if (p.sending && !p.result) { await s.delete("info:pending"); return; }
+  if (p.sending && !p.result) { await fail(0); return; }
   if (p.result) {
     await e.DB.prepare("INSERT INTO bot_info(id,doc,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc,updated_at=excluded.updated_at").bind(JSON.stringify(p.result),Date.now()).run();
-    await s.delete("info:pending");
+    await s.delete(["info:pending","info:failure"]);
     return;
   }
   const limits = e.ACTORS.getByName("limits");
@@ -51,7 +60,7 @@ export async function refreshInfo(s: DurableObjectStorage, e: Env) {
     r = await response.json<Data>();
     if (response.status === 429) r = {...r, ok:false,error_code:429};
     else if (!response.ok) r = {...r,ok:false};
-  } catch { await s.delete("info:pending"); console.error("Bot info refresh failed; retaining previous details."); return; }
+  } catch { await fail(0); return; }
   const wait = !r.ok && refusal(r,"getMe",{},Date.now(),header);
   if (wait) {
     await s.transaction(async t => {
@@ -63,12 +72,11 @@ export async function refreshInfo(s: DurableObjectStorage, e: Env) {
   }
   const m = r.result;
   if (!r.ok || !m?.is_bot || !Number.isSafeInteger(m.id) || String(m.id) !== e.BOT_TOKEN.split(":")[0] || typeof m.username !== "string" || !m.username || typeof m.first_name !== "string" || !m.first_name) {
-    await s.delete("info:pending");
-    console.error("Bot info refresh rejected; retaining previous details."); return;
+    await fail(Number.isSafeInteger(r.error_code)?r.error_code:0); return;
   }
   await s.put("info:pending", {...p,result:m});
   await e.DB.prepare("INSERT INTO bot_info(id,doc,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc,updated_at=excluded.updated_at").bind(JSON.stringify(m),Date.now()).run();
-  await s.delete("info:pending");
+  await s.delete(["info:pending","info:failure"]);
 }
 export async function readBotInfo(e: Env) {
   const row = await e.DB.prepare("SELECT doc,updated_at FROM bot_info WHERE id=1").first<{doc:string;updated_at:number}>();

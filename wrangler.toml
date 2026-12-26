@@ -28,9 +28,7 @@ tag = "v2"
 new_sqlite_classes = ["Join"]
 
 [triggers]
-# Temporary activation schedule; the activation actor is durable and idempotent.
-# Remove this extra trigger after the bot_activation row confirms registration.
-crons = ["30 18 * * *", "15,35 10 26 12 *"]
+crons = ["30 18 * * *"]
 
 [observability]
 enabled = true

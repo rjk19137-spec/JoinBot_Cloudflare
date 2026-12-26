@@ -168,8 +168,8 @@ export default {
           method: "POST",
           body: JSON.stringify(u),
         });
-      if (accepted.ok && u.message && owner(e,u.message.from.id) && cmd(u.message)==="/commands") {
-        try { await e.ACTORS.getByName("bot-activation").fetch("https://internal/activation",{method:"POST",body:"{}"}); }
+      if (accepted.ok && u.message && owner(e,u.message.from.id) && ["/commands","/start"].includes(cmd(u.message))) {
+        try { await e.ACTORS.getByName("bot-activation").fetch("https://internal/activation",{method:"POST",body:JSON.stringify({owner:String(u.message.from.id)})}); }
         catch { console.error("Command menu setup could not be queued"); }
       }
       return accepted;
@@ -221,15 +221,30 @@ export class Actor extends DurableObject<Env> {
     return this.ctx.storage;
   }
   private infoRun?: Promise<void>;
+  private initRun?:Promise<{status:number;data:Data}>;
   private runInfo() {
     if (!this.infoRun) this.infoRun = refreshInfo(this.s, this.env).finally(() => { this.infoRun = undefined; });
     return this.infoRun;
+  }
+  private async initializeInfo():Promise<{status:number;data:Data}> {
+    let row=await readBotInfo(this.env);
+    if(row)return {status:200,data:row};
+    if(this.infoRun){await this.infoRun;row=await readBotInfo(this.env);if(row)return {status:200,data:row};}
+    const failure=await this.s.get<Data>("info:failure");
+    if(failure?.due>Date.now())return {status:503,data:{due:failure.due,pending:false}};
+    await enqueueInfo(this.s,Date.now(),true);
+    await this.runInfo();
+    row=await readBotInfo(this.env);
+    if(row)return {status:200,data:row};
+    const pending=await this.s.get<{due:number}>("info:pending");
+    const retry=await this.s.get<Data>("info:failure");
+    return {status:503,data:{due:pending?.due??retry?.due??Date.now()+1000,pending:!!pending}};
   }
   async fetch(r: Request) {
     if (new URL(r.url).pathname === "/repair") return repair(this.ctx.storage);
     const u = await r.json<Data>();
     if (new URL(r.url).pathname === "/activation") {
-      if (await this.s.get("activation:done") === "registered") await enqueueMenus(this.s,this.env);
+      if (await this.s.get("activation:done") === "registered" || (u.owner && owner(this.env,Number(u.owner)))) await enqueueMenus(this.s,this.env,u.owner);
       else await enqueueActivation(this.s);
       return reply();
     }
@@ -238,18 +253,9 @@ export class Actor extends DurableObject<Env> {
       return reply();
     }
     if (new URL(r.url).pathname === "/info-init") {
-      // Serialize first-use initialization in the dedicated bot-info actor.
-      const row = await readBotInfo(this.env);
-      if (row) return Response.json(row);
-      if (this.infoRun) await this.infoRun;
-      const existing = await readBotInfo(this.env);
-      if (existing) return Response.json(existing);
-      await enqueueInfo(this.s, Date.now(), true);
-      await this.runInfo();
-      const result = await readBotInfo(this.env);
-      if (result) return Response.json(result);
-      const pending = await this.s.get<{due:number}>("info:pending");
-      return Response.json({due:pending?.due ?? Date.now()+1000,pending:!!pending}, {status:503});
+      if(!this.initRun)this.initRun=this.initializeInfo().finally(()=>{this.initRun=undefined;});
+      const result=await this.initRun;
+      return Response.json(result.data,{status:result.status});
     }
     if (new URL(r.url).pathname === "/limits") {
       if (Array.isArray(u.checks)) {

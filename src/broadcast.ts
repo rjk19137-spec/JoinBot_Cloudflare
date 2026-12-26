@@ -23,7 +23,7 @@ async function parallelGroup(x:Journal,stop=false) {
   const stored=await s.get<Job>(keys);
   const gate=new GateBatch(e);
   const items=group.map((v,i)=>{
-    const key=keys[i],item=stored.get(key)??{id:j.id,uid:j.uid,at:j.at,due:0,update:{source:b.source},steps:{}};
+    const key=keys[i],item:Job=stored.get(key)??{id:j.id,uid:j.uid,at:j.at,due:0,update:{source:b.source},steps:{}};
     return {v,key,item,runner:new Journal(e,s,key,item,gate)};
   });
   const settled=await Promise.allSettled(items.map(async ({v,item,runner})=>{
