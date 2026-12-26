@@ -1016,3 +1016,27 @@ test("broadcast lost aggregate acknowledgement reloads checkpoint instead of dup
   assert.equal(f.calls.filter(c=>c.method==="copyMessage").length,8);
   assert.equal((await f.s.get("last")).delivered,8);
 });
+
+test("corrupt join checkpoint is quarantined without blocking healthy joins",async(t)=>{
+  const f=fixture(t);
+  await f.actor().fetch(request(event(1)));
+  await f.actor().fetch(request(event(2)));
+  const key=[...f.s.map.keys()].find(k=>k.startsWith("due:")&&k.endsWith("0000000000000001"));
+  await f.s.put(key,{broken:true});
+  await f.fire();
+  assert.ok(await f.s.get("quarantine:"+key));
+  assert.ok(await f.s.get("review:corrupt:"+key));
+  assert.equal(f.calls.filter(c=>c.method==="approveChatJoinRequest").length,1);
+  assert.equal(f.calls.find(c=>c.method==="approveChatJoinRequest").p.user_id,2);
+  assert.equal((await f.s.get("size")),0);
+});
+test("invalid command checkpoint is retained for review, later command proceeds",async(t)=>{
+  const f=fixture(t);
+  await f.actor(Actor).fetch(request(message(1,"/settings")));
+  await f.actor(Actor).fetch(request(message(2,"/settings")));
+  const key="q:0000000000000001";
+  await f.s.put(key,{broken:true});
+  await f.fire(Actor);await f.fire(Actor);
+  assert.ok(await f.s.get("quarantine:"+key));
+  assert.equal(f.calls.filter(c=>c.method==="sendMessage").length,1);
+});
