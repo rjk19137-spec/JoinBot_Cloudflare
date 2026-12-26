@@ -129,7 +129,13 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
   ) {
     const token = "v" + j.id,
       nested = fresh ? key === "settings" : ui.nested;
-    const body = page(c, key, nested, token);
+    const body = page(
+      c,
+      key,
+      nested,
+      token,
+      key === "settings" ? await withBotInfo(e) : undefined,
+    );
     let r = fresh
       ? await call("fresh", "sendMessage", body)
       : await call("edit", "editMessageText", { message_id: ui.mid, ...body });

@@ -218,9 +218,15 @@ export function post(
     payload: p,
   };
 }
-export const panel = (title: string, body: string) =>
-  `<b><u>${title.toUpperCase()}</u></b>\n\n<i>${body}</i>`;
-export function page(c: Data, key: string, nested: boolean, token: string) {
+export const panel = (title: string, body: string, bot = "") =>
+  `<b><u>${title.toUpperCase()}${bot}</u></b>\n\n<i>${body}</i>`;
+export function page(
+  c: Data,
+  key: string,
+  nested: boolean,
+  token: string,
+  identity?: Env,
+) {
   const b = (label: string, action: string) => btn(label, token + "|" + action);
   let rows: Data[][] = [],
     parent = "",
@@ -298,8 +304,17 @@ export function page(c: Data, key: string, nested: boolean, token: string) {
               : "buttons";
   }
   if (parent) rows.push([back(token + "|" + parent)]);
+  const bot =
+    key === "settings" &&
+    identity?.BOT_DISPLAY_NAME &&
+    /^@?[A-Za-z0-9_]+$/.test(identity.BOT_USERNAME || "")
+      ? " " + render(identity, {}, {}, "{bot_mention}", [], true).text
+      : "";
   return {
-    text: panel(title, body),
+    text: panel(title, body, bot),
+    ...(key === "settings"
+      ? { link_preview_options: { is_disabled: true } }
+      : {}),
     parse_mode: "HTML",
     reply_markup: { inline_keyboard: rows },
   };

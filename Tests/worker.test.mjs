@@ -159,6 +159,12 @@ test("workerd with real SQLite DO alarms and D1", async (t) => {
     "direct roots, nested parent, forged cross-owner callback, stale action",
     async () => {
       const r = await command("settings");
+      assert.ok(
+        r.p.text.startsWith(
+          '<b><u>SETTINGS <a href="https://t.me/test_bot">JoinBot</a></u></b>\n\n<i>',
+        ),
+      );
+      assert.equal(r.p.link_preview_options.is_disabled, true);
       assert.equal(keys(r.p).length, 2);
       const bad = await step(
         click(r.id, button(r, "start"), 22),
@@ -170,6 +176,8 @@ test("workerd with real SQLite DO alarms and D1", async (t) => {
       const stale = await press(r, "start", "answerCallbackQuery");
       assert.equal(stale.p.show_alert, true);
       const b = await press(a, "settings");
+      assert.equal(b.p.text, r.p.text);
+      assert.equal(b.p.link_preview_options.is_disabled, true);
       assert.equal(b.id, r.id);
       const c = await press(b, "join");
       assert.equal((await press(c, "settings")).id, r.id);
