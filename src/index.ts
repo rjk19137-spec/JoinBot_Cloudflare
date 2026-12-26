@@ -4,6 +4,7 @@ import { Journal, Pause, Review, type Job, cancelled } from "./journal";
 import { join, handle, type Result } from "./handlers";
 import { broadcast } from "./broadcast";
 import { INFO_CRON, enqueueInfo, refreshInfo, readBotInfo } from "./bot-info";
+import { enqueueActivation, runActivation } from "./activation";
 const reply = (status = 200) => new Response(null, { status });
 const id = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
 const ttl = 172800000;
@@ -58,6 +59,11 @@ function matches(value: string | null, expected: string | undefined) {
 }
 export default {
   async scheduled(c: ScheduledController, e: Env) {
+    if (e.ACTIVATION_CRON && c.cron === e.ACTIVATION_CRON && c.cron !== INFO_CRON) {
+      const activation = await e.ACTORS.getByName("bot-activation").fetch("https://internal/activation",{method:"POST",body:"{}"});
+      if (!activation.ok) throw Error("Could not schedule webhook activation");
+      return;
+    }
     if (c.cron !== INFO_CRON) return;
     const r = await e.ACTORS.getByName("bot-info").fetch("https://internal/info", {method:"POST",body:JSON.stringify({time:c.scheduledTime})});
     if (!r.ok) throw Error("Could not schedule bot information refresh");
@@ -212,6 +218,10 @@ export class Actor extends DurableObject<Env> {
   async fetch(r: Request) {
     if (new URL(r.url).pathname === "/repair") return repair(this.ctx.storage);
     const u = await r.json<Data>();
+    if (new URL(r.url).pathname === "/activation") {
+      await enqueueActivation(this.s);
+      return reply();
+    }
     if (new URL(r.url).pathname === "/info") {
       await enqueueInfo(this.s, u.time);
       return reply();
@@ -228,7 +238,7 @@ export class Actor extends DurableObject<Env> {
       const result = await readBotInfo(this.env);
       if (result) return Response.json(result);
       const pending = await this.s.get<{due:number}>("info:pending");
-      return Response.json({due:pending?.due ?? Date.now()+1000}, {status:503});
+      return Response.json({due:pending?.due ?? Date.now()+1000,pending:!!pending}, {status:503});
     }
     if (new URL(r.url).pathname === "/limits") {
       if (u.keys) {
@@ -273,6 +283,7 @@ export class Actor extends DurableObject<Env> {
   }
   async alarm() {
     try {
+      if (await this.s.get("activation:pending")) { await runActivation(this.s,this.env); return; }
       if (await this.s.get("info:pending")) { await this.runInfo(); return; }
       await this.tick();
     } catch {
