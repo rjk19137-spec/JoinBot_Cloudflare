@@ -1,7 +1,5 @@
 // Explicit operator tool. No automatic registration during startup or CI.
-import { readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
-import { createHash } from "node:crypto";
 import menu from "./menu.json" with { type: "json" };
 import { pathToFileURL } from "node:url";
 export function menus(current, former) {
@@ -46,8 +44,6 @@ async function main() {
     WEBHOOK_SECRET,
     WEBHOOK_URL,
     EXPECTED_BOT_ID,
-    OWNER_CHAT_ID,
-    DEFAULT_PHOTO_ID,
     FORMER_OWNER_IDS,
   } = process.env;
   const [mode, confirm] = process.argv.slice(2);
@@ -62,16 +58,13 @@ async function main() {
     throw Error();
   async function call(method, data = {}) {
     for (;;) {
-      const body = data instanceof FormData ? data : JSON.stringify(data);
+      const body = JSON.stringify(data);
       const res = await fetch(
         "https://api.telegram.org/bot" + BOT_TOKEN + "/" + method,
         {
           method: "POST",
           body,
-          headers:
-            typeof body === "string"
-              ? { "Content-Type": "application/json" }
-              : {},
+          headers: { "Content-Type": "application/json" },
           redirect: "error",
           signal: AbortSignal.timeout(30000),
         },
@@ -117,42 +110,6 @@ async function main() {
     )
       throw Error();
     for (const [method, p] of menus(ids, old)) await call(method, p);
-  } else if (mode === "upload-default") {
-    if (
-      DEFAULT_PHOTO_ID ||
-      !OWNER_CHAT_ID ||
-      !OWNER_IDS?.split(/[,;\s]+/).includes(OWNER_CHAT_ID)
-    )
-      throw Error();
-    const bytes = readFileSync(
-      new URL("../assets/default_start.jpg", import.meta.url),
-    );
-    if (
-      createHash("sha256").update(bytes).digest("hex") !==
-      "3ed050a4975c8503940e222a1587cd01f12d9d09eb01d7c578224ec4e7462260"
-    )
-      throw Error();
-    const path = "private/default-photo.json";
-    writeFileSync(path, JSON.stringify({ bot: me.id, state: "review" }), {
-      flag: "wx",
-      mode: 0o600,
-    });
-    const data = new FormData();
-    data.append("chat_id", OWNER_CHAT_ID);
-    data.append(
-      "photo",
-      new Blob([bytes], { type: "image/png" }),
-      "default.png",
-    );
-    const result = await call("sendPhoto", data);
-    writeFileSync(
-      path,
-      JSON.stringify({
-        bot: me.id,
-        file_id: result.photo.at(-1).file_id,
-        message: result.message_id,
-      }),
-    );
   } else throw Error();
   console.log("Operation confirmed.");
 }

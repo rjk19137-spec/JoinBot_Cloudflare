@@ -4,7 +4,7 @@ The deployment entry point is [src/index.ts](src/index.ts). One TypeScript Worke
 
 **Status** — experimental. [Verification and limits](CLOUDFLARE_VERIFICATION.md) · [Data, cutover and rollback](OPERATIONS.md) · [Automated checks](../../actions)
 
-The [pinned Python implementation](https://github.com/rjk19137-spec/JoinBot/tree/16d4dfbb10b99d9c64eb6b4903f68e72188a43af), both original image paths and the legacy tests remain in the tree for comparison and rollback. Cloudflare bundles TypeScript and its imports only. Do not create a Render service from the old blueprint or run the Python poller against a webhook token.
+The original Python implementation and comparison tests are preserved in the [pinned JoinBot snapshot](https://github.com/rjk19137-spec/JoinBot/tree/16d4dfbb10b99d9c64eb6b4903f68e72188a43af), not duplicated in this Worker repository. Cloudflare bundles TypeScript and its imports only.
 
 ## Commands
 
@@ -20,11 +20,11 @@ The [pinned Python implementation](https://github.com/rjk19137-spec/JoinBot/tree
 | Owners | /stats | View registration, approval, Start and broadcast counts. Uptime describes the current isolate. |
 | Owners | /commands, /cancel | View commands or close setup and stop the owner's broadcast. |
 
-Use `{user_name}`, `{mention}`, `{bot_name}`, `{bot_mention}` and `{chat}` in custom text. Internal English UI formatting never wraps a custom post. The original asset is a PNG with a legacy .jpg filename. The default uses a same-bot Telegram photo ID. Keep the broadcast source until completion or manual reconciliation.
+Use `{user_name}`, `{mention}`, `{bot_name}`, `{bot_mention}` and `{chat}` in custom text. Internal English UI formatting never wraps a custom post. No image is bundled. With no configured media, /start sends text; owners can set photos or GIFs using /setstart. An existing optional same-bot DEFAULT_PHOTO_ID remains compatible. Keep the broadcast source until completion or manual reconciliation.
 
 ## Local verification
 
-Use Node 24.24.0 and npm with the committed lockfile. Python is only required for offline conversion and baseline checks.
+Use Node 24.24.0 and npm with the committed lockfile. Python is only required for offline conversion and its tests.
 
 ```sh
 npm ci
@@ -37,7 +37,7 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s Tests -p 'offline*.py' -v
 ```
 
-The Worker tests intercept all Telegram traffic and provision disposable D1 and durable storage. The benchmark uses simulated responses. For the entire original suite, use CPython 3.15.3 and an isolated MongoDB 8.0 on loopback port 27081, with no real credentials. Run `JOINBOT_LOCAL_TEST=1 python -m unittest discover -s Tests -v`. The two GitHub workflows run checks only. No Cloudflare token is required.
+The Worker tests intercept all Telegram traffic and provision disposable D1 and durable storage. The benchmark uses simulated responses. The original Python comparison suite is available from the pinned snapshot above. CI checks Worker behavior, quality, matched Worker performance and offline migration. No Cloudflare token is required.
 
 ## Isolated deployment after authorization
 
@@ -45,7 +45,7 @@ The Worker tests intercept all Telegram traffic and provision disposable D1 and 
 2. Run `npx wrangler d1 create joinbot-test`. Copy `wrangler.toml` to ignored `wrangler.local.toml`. Set a unique Worker name, database_name to joinbot-test and database_id to the returned ID. Enable workers_dev in that copy or configure a dedicated HTTPS route. Keep both namespace bindings and migration tags. Never reuse a namespace across bot identities.
 3. Run `npx wrangler d1 migrations apply joinbot-test --remote --config wrangler.local.toml`. Inspect the target before confirming. The tracked config uses a placeholder and exposes no public route.
 4. Create `private/` with mode 0700. Supply the six keys in [.dev.vars.example](.dev.vars.example) as strings in `private/secrets.json`, mode 0600. Use a random 32–256 character secret from letters, digits, underscore and hyphen. OWNER_IDS is a comma-separated list of positive private user IDs. BOT_USERNAME omits @. Never put credentials in shell arguments, tracked files or CI.
-5. The operator script reads environment variables from a secure shell. Set EXPECTED_BOT_ID and BOT_TOKEN, then use `node scripts/telegram.mjs info` to check identity and webhook state. Supply BOT_DISPLAY_NAME and BOT_USERNAME accordingly. Reuse a verified DEFAULT_PHOTO_ID from the same bot and asset. If none exists, only with explicit approval, set OWNER_IDS and OWNER_CHAT_ID for a test owner who started the bot. Run `node scripts/telegram.mjs upload-default --confirm-$EXPECTED_BOT_ID` once. Read the reference from `private/default-photo.json`. An interrupted upload leaves a review marker. Check the owner's chat before any further action.
+5. The operator script reads environment variables from a secure shell. Set EXPECTED_BOT_ID and BOT_TOKEN, then use `node scripts/telegram.mjs info` to check identity and webhook state. Supply BOT_DISPLAY_NAME and BOT_USERNAME accordingly. Set custom Start media in the bot using /setstart; no image upload from the repository is required.
 6. Validate with `npx wrangler deploy --dry-run --config wrangler.local.toml`. For an approved isolated deployment run `npx wrangler deploy --config wrangler.local.toml --secrets-file private/secrets.json`. Verify the resulting version and GET /health. Health checks configuration and D1 access. It cannot verify bot permissions.
 7. Stop any receiver using that test token. Set WEBHOOK_URL to the exact HTTPS URL ending in /telegram and WEBHOOK_SECRET to the deployed value. Set OWNER_IDS and any FORMER_OWNER_IDS. Run the following explicitly, using only the authorized test bot.
 

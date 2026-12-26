@@ -143,7 +143,8 @@ def convert(src, dst, bot):
     text = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
     if len(text.encode()) > 80000:
         blocked.add("oversize settings")
-    asset = f"default_photo:{bot}:" + digest(ROOT / "assets/default_start.jpg")
+    # Historical bundled asset identifier; no local image is required for migration.
+    asset = f"default_photo:{bot}:3ed050a4975c8503940e222a1587cd01f12d9d09eb01d7c578224ec4e7462260"
     (dst / "bootstrap.json").write_text(json.dumps({"bot": bot, "photo": config.get(asset, {}).get("file_id"),
         "former": [str(i) for i in config.get("owner_menus", {}).get("ids", [])]}))
     with tempfile.TemporaryDirectory(dir=dst) as tmp:

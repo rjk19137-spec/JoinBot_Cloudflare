@@ -1,4 +1,4 @@
-name: Python checks
+name: Offline migration checks
 
 on:
   push:
@@ -6,26 +6,20 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
-  compile:
+  migration:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
         with:
-          python-version: "3.15.3"
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-      - name: Compile bot source
-        run: python -m compileall -q .
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - run: python -m pip install -r requirements.txt
+      - run: python -m compileall -q scripts Tests
       - run: pip check
-      - run: python -m unittest discover -s Tests -v
-        env:
-          JOINBOT_LOCAL_TEST: "1"
-    services:
-      mongo:
-        image: mongo:8.0
-        ports:
-          - 27081:27017
+      - run: python -m unittest discover -s Tests -p "offline*.py" -v
