@@ -392,6 +392,8 @@ export class Actor extends DurableObject<Env> {
 
 // A bounded, due-ordered queue per shard. A separate receipt key survives
 // deadline moves and prevents competing webhook deliveries from enqueuing twice.
+// Six normal join jobs model at most 42 external calls.
+const JOIN_ALARM_BATCH = 6;
 const ready = (j: Job) => "due:" + pad(j.due) + ":" + pad(j.id);
 export class Join extends DurableObject<Env> {
   async fetch(r: Request) {
@@ -444,7 +446,7 @@ export class Join extends DurableObject<Env> {
       const pending = await s.list<Job>({
         prefix: "due:",
         end: "due:" + pad(now + 1),
-        limit: 4,
+        limit: JOIN_ALARM_BATCH,
       });
       // Wait for every in-flight mutation before propagating a storage error.
       const settled = await Promise.allSettled(

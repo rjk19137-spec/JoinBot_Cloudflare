@@ -687,3 +687,20 @@ test("cancel supersedes an owner alarm blocked behind a separate UI wait", async
   assert.equal(f.calls.length, 0);
   assert.equal((await f.s.get("last")).state, "cancelled");
 });
+
+test("join alarm drains six due jobs and schedules remaining backlog", async (t) => {
+  const { actor, s } = fixture(t);
+  const now = 1000000;
+  t.mock.method(Date, "now", () => now);
+  for (let n = 1; n <= 8; n++) await actor().fetch(request(event(n)));
+  const j = actor();
+  const processed = [];
+  j.process = async (key, job) => {
+    processed.push(job.id);
+    await s.delete(key);
+  };
+  s.at = null;
+  await j.alarm();
+  assert.deepEqual(processed, [1, 2, 3, 4, 5, 6]);
+  assert.equal(s.at, now);
+});
