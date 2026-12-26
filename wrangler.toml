@@ -25,3 +25,6 @@ class_name = "Join"
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["Join"]
+
+[triggers]
+crons = ["30 18 * * *"]

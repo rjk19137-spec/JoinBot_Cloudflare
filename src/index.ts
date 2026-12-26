@@ -3,6 +3,7 @@ import { cmd, owner, type Data, type Env } from "./ui";
 import { Journal, Pause, Review, type Job, cancelled } from "./journal";
 import { join, handle, type Result } from "./handlers";
 import { broadcast } from "./broadcast";
+import { INFO_CRON, enqueueInfo, refreshInfo } from "./bot-info";
 const reply = (status = 200) => new Response(null, { status });
 const id = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
 const ttl = 172800000;
@@ -56,6 +57,11 @@ function matches(value: string | null, expected: string | undefined) {
   return a.length === b.length && crypto.subtle.timingSafeEqual(a, b);
 }
 export default {
+  async scheduled(c: ScheduledController, e: Env) {
+    if (c.cron !== INFO_CRON) return;
+    const r = await e.ACTORS.getByName("bot-info").fetch("https://internal/info", {method:"POST",body:JSON.stringify({time:c.scheduledTime})});
+    if (!r.ok) throw Error("Could not schedule bot information refresh");
+  },
   async fetch(r: Request, e: Env) {
     const url = new URL(r.url);
     if (url.protocol !== "https:") return reply(404);
@@ -63,9 +69,7 @@ export default {
       e.WEBHOOK_SECRET?.length >= 32 &&
       e.BOT_TOKEN &&
       e.OWNER_IDS &&
-      e.DEFAULT_PHOTO_ID &&
-      e.BOT_DISPLAY_NAME &&
-      e.BOT_USERNAME;
+      e.DEFAULT_PHOTO_ID;
     if (url.pathname === "/health" && r.method === "GET") {
       if (!configured) return reply(503);
       try {
@@ -77,6 +81,10 @@ export default {
       } catch {
         return reply(503);
       }
+    }
+    if (url.pathname === "/initialize" && r.method === "POST") {
+      if (e.RECOVERY_SECRET === e.WEBHOOK_SECRET || !matches(r.headers.get("X-Recovery-Secret"), e.RECOVERY_SECRET)) return reply(403);
+      return e.ACTORS.getByName("bot-info").fetch("https://internal/info", {method:"POST",body:JSON.stringify({time:Date.now()})});
     }
     const recovery = url.pathname === "/recover";
     if (url.pathname !== "/telegram" && !recovery) return reply(404);
@@ -196,6 +204,10 @@ export class Actor extends DurableObject<Env> {
   async fetch(r: Request) {
     if (new URL(r.url).pathname === "/repair") return repair(this.ctx.storage);
     const u = await r.json<Data>();
+    if (new URL(r.url).pathname === "/info") {
+      await enqueueInfo(this.s, u.time);
+      return reply();
+    }
     if (new URL(r.url).pathname === "/limits") {
       if (u.keys) {
         const map = await this.s.get<number>(u.keys as string[]);
@@ -239,6 +251,7 @@ export class Actor extends DurableObject<Env> {
   }
   async alarm() {
     try {
+      if (await this.s.get("info:pending")) { await refreshInfo(this.s, this.env); return; }
       await this.tick();
     } catch {
       console.error("Actor storage or execution failure. Retrying checkpoint.");

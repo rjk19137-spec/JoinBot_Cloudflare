@@ -10,6 +10,7 @@ import {
 } from "./ui";
 import { Journal, Review, cancelled, type Job } from "./journal";
 import { welcome } from "./content";
+import { withBotInfo } from "./bot-info";
 import commands from "../scripts/menu.json";
 export async function join(x: Journal) {
   const a = x.j.update.chat_join_request;
@@ -33,7 +34,7 @@ export async function join(x: Journal) {
   });
   if (snapshot) {
     const { method, payload } = post(
-      x.e,
+      await withBotInfo(x.e),
       { join: snapshot },
       a.from,
       a.chat,
@@ -50,7 +51,8 @@ const prompts: Data = {
     "Send the text or media to deliver after approval. Use <code>{mention}</code>, <code>{chat}</code> and <code>{bot_mention}</code> to personalize it.",
 };
 export async function handle(x: Journal, previous: Data): Promise<Result> {
-  const { j, e, s } = x,
+  const { j, s } = x,
+    e = await withBotInfo(x.e),
     uid = j.uid,
     q = j.update.callback_query,
     m = j.update.message ?? q?.message ?? {},
