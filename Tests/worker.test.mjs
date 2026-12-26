@@ -160,7 +160,7 @@ test("workerd with real SQLite DO alarms and D1", async (t) => {
       const r = await command("settings");
       assert.ok(
         r.p.text.startsWith(
-          '<b><u>SETTINGS <a href="https://t.me/test_bot">JoinBot</a></u></b>\n\n<i>',
+          '<b><u>SETTINGS</u> <i><a href="https://t.me/test_bot">JoinBot</a></i></b>\n\n<i>',
         ),
       );
       assert.equal(r.p.link_preview_options.is_disabled, true);

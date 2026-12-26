@@ -219,7 +219,7 @@ export function post(
   };
 }
 export const panel = (title: string, body: string, bot = "") =>
-  `<b><u>${title.toUpperCase()}${bot}</u></b>\n\n<i>${body}</i>`;
+  `<b><u>${title.toUpperCase()}</u>${bot}</b>\n\n<i>${body}</i>`;
 export function page(
   c: Data,
   key: string,
@@ -308,7 +308,9 @@ export function page(
     key === "settings" &&
     identity?.BOT_DISPLAY_NAME &&
     /^@?[A-Za-z0-9_]+$/.test(identity.BOT_USERNAME || "")
-      ? " " + render(identity, {}, {}, "{bot_mention}", [], true).text
+      ? " <i>" +
+        render(identity, {}, {}, "{bot_mention}", [], true).text +
+        "</i>"
       : "";
   return {
     text: panel(title, body, bot),
