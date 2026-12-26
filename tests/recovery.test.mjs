@@ -115,6 +115,7 @@ function fixture(t) {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync("migrations/0001.sql", "utf8"));
   db.exec(readFileSync("migrations/0002_bot_info.sql", "utf8"));
+  db.exec(readFileSync("migrations/0003_bot_activation.sql", "utf8"));
   t.after(() => db.close());
   const calls = [],
     s = new Store(),
@@ -749,4 +750,42 @@ test("first command bootstraps bot identity without a photo and a cold actor reu
   const initialized=await cold.fetch(new Request("https://internal/info-init",{method:"POST",body:"{}"}));
   assert.equal(initialized.status,200);
   assert.equal(calls.filter(c=>c.method==="getMe").length,1);
+});
+
+test("one-time webhook activation checks existing URL, preserves pending updates and verifies registration", async (t) => {
+  const {actor,fire,control,calls,db,e}=fixture(t);
+  e.WEBHOOK_SECRET="a".repeat(64);
+  const target="https://joinbot.wake33029.workers.dev/telegram";
+  const get=e.ACTORS.getByName;
+  e.ACTORS.getByName=(name)=>name==="bot-info"?{fetch:async()=>Response.json({})}:get(name);
+  let registered=false;
+  control.fn=(method,p)=>{
+    if(method==="getWebhookInfo")return {ok:true,result:{url:registered?target:""}};
+    if(method==="setWebhook"){
+      assert.equal(p.url,target);
+      assert.equal(p.secret_token,e.WEBHOOK_SECRET);
+      assert.equal(p.drop_pending_updates,false);
+      assert.deepEqual(p.allowed_updates,["chat_join_request","message","callback_query"]);
+      registered=true;
+      return {ok:true,result:true};
+    }
+  };
+  const trigger=()=>actor(Actor).fetch(new Request("https://internal/activation",{method:"POST",body:"{}"}));
+  await trigger();
+  for(let i=0;i<4;i++)await fire(Actor);
+  assert.deepEqual(calls.map(c=>c.method),["getWebhookInfo","setWebhook","getWebhookInfo"]);
+  assert.equal(db.prepare("SELECT status FROM bot_activation WHERE id=1").get().status,"registered");
+  await trigger(); await fire(Actor);
+  assert.equal(calls.length,3);
+});
+test("activation never replaces an unrelated webhook", async(t)=>{
+  const {actor,fire,control,calls,db,e}=fixture(t);
+  e.WEBHOOK_SECRET="a".repeat(64);
+  const get=e.ACTORS.getByName;
+  e.ACTORS.getByName=(name)=>name==="bot-info"?{fetch:async()=>Response.json({})}:get(name);
+  control.fn=(method)=>method==="getWebhookInfo"?{ok:true,result:{url:"https://example.invalid/other"}}:undefined;
+  await actor(Actor).fetch(new Request("https://internal/activation",{method:"POST",body:"{}"}));
+  await fire(Actor);await fire(Actor);
+  assert.deepEqual(calls.map(c=>c.method),["getWebhookInfo"]);
+  assert.equal(db.prepare("SELECT status FROM bot_activation WHERE id=1").get().status,"different_existing_webhook_preserved");
 });
