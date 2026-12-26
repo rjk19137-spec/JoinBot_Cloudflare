@@ -14,6 +14,6 @@ CREATE TRIGGER count_join AFTER INSERT ON effects WHEN NEW.kind IN ('approved','
  UPDATE stats SET requests=requests+1,approved=approved+(NEW.kind='approved'),failed=failed+(NEW.kind='failed'),unresolved=unresolved+(NEW.kind='unresolved');
 END;
 CREATE TRIGGER change_settings AFTER INSERT ON effects WHEN NEW.kind='save' BEGIN
- UPDATE config SET rev=rev+1,doc=json_patch(doc,NEW.patch) WHERE rev=NEW.expected;
+ UPDATE config SET rev=rev+1,doc=NEW.patch WHERE rev=NEW.expected;
  UPDATE effects SET applied=1 WHERE id=NEW.id AND changes()=1;
 END;
