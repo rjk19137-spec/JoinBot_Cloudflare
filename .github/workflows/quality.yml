@@ -26,6 +26,6 @@ jobs:
         run: |
           if ! npm run format:check; then
             npm run format
-            git diff -- src tests
+            git diff -- src Tests
             exit 1
           fi

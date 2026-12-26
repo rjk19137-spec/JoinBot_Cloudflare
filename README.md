@@ -29,15 +29,15 @@ Use Node 24.24.0 and npm with the committed lockfile. Python is only required fo
 ```sh
 npm ci
 npm test
-node tests/bench.mjs
+node Tests/bench.mjs
 npx wrangler d1 migrations apply joinbot --local
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m unittest discover -s tests -p 'offline*.py' -v
+python -m unittest discover -s Tests -p 'offline*.py' -v
 ```
 
-The Worker tests intercept all Telegram traffic and provision disposable D1 and durable storage. The benchmark uses simulated responses. For the entire original suite, use CPython 3.15.3 and an isolated MongoDB 8.0 on loopback port 27081, with no real credentials. Run `JOINBOT_LOCAL_TEST=1 python -m unittest discover -v`. The two GitHub workflows run checks only. No Cloudflare token is required.
+The Worker tests intercept all Telegram traffic and provision disposable D1 and durable storage. The benchmark uses simulated responses. For the entire original suite, use CPython 3.15.3 and an isolated MongoDB 8.0 on loopback port 27081, with no real credentials. Run `JOINBOT_LOCAL_TEST=1 python -m unittest discover -s Tests -v`. The two GitHub workflows run checks only. No Cloudflare token is required.
 
 ## Isolated deployment after authorization
 

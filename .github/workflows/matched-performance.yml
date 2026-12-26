@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/matched-performance.yml"
-      - "tests/broadcast-bench.mjs"
+      - "Tests/broadcast-bench.mjs"
       - "src/**"
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
         run: |
           cmp package-lock.json .baseline/package-lock.json
           ln -s ../node_modules .baseline/node_modules
-          cp tests/broadcast-bench.mjs .baseline/tests/broadcast-bench.mjs
+          cp Tests/broadcast-bench.mjs .baseline/tests/broadcast-bench.mjs
           (cd .baseline && npm run build)
           npm run build
       - name: Matched isolated join and broadcast benchmarks
@@ -43,6 +43,6 @@ jobs:
             echo "BASELINE $iteration"
             (cd .baseline && node tests/bench.mjs && node tests/broadcast-bench.mjs)
             echo "CANDIDATE $iteration"
-            node tests/bench.mjs
-            node tests/broadcast-bench.mjs
+            node Tests/bench.mjs
+            node Tests/broadcast-bench.mjs
           done
