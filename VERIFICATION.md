@@ -1,3 +1,5 @@
+> **Legacy Python report.** For the Cloudflare Worker see [current verification](CLOUDFLARE_VERIFICATION.md) and [operations](OPERATIONS.md).
+
 # JoinBot release verification
 
 Baseline is main at `ebefb2fca1f14a59547a5735c0be245561bdc5fb`. This report covers the correction commit containing it. Runtime, locked dependencies, original assets, polling transport, registry format, single Gunicorn worker and Render blueprint are unchanged. No production database was used for testing. The only new persistence consists of recovery metadata, deadlines, review archives and indexes. Rollback steps are in README.md.

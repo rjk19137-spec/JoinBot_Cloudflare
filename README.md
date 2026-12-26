@@ -1,120 +1,61 @@
-# JoinBot
+# JoinBot on Cloudflare Workers
 
-Telegram join-request automation bot.
+The deployment entry point is [src/index.ts](src/index.ts). One TypeScript Worker handles Telegram HTTPS webhooks, SQLite-backed Durable Objects, alarms and D1. No application polling, cron, Redis, external queue or paid service is configured.
 
-## Runtime and verification
+**Status** — experimental. [Verification and limits](CLOUDFLARE_VERIFICATION.md) · [Data, cutover and rollback](OPERATIONS.md) · [Automated checks](../../actions)
 
-Use standard CPython 3.15.3 on Linux. The Render blueprint and .python-version agree with CI. Check for an existing PYTHON_VERSION override before an approved release. Run one Gunicorn worker from the repository root. Do not use preload. The server uses gunicorn.conf.py for graceful exit and disables the unused control socket.
-
-```sh
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m pip check
-python -m unittest discover -v
-```
-
-For the full tests and benchmark, run an isolated local mongod on loopback port 27081. They use random test databases and remove them after successful use. Keep real secrets out of the test environment.
-
-```sh
-JOINBOT_LOCAL_TEST=1 python -m unittest discover -v
-python bench.py
-JOINBOT_LOCAL_TEST=1 python bench_network.py
-```
-
-For a matched baseline, put bench.py outside both checkouts and set PYTHONPATH to one checkout at a time. The harness times simulated Telegram calls and measures JSON and BSON payload bytes, excluding network framing. It does not contact Telegram.
-
-## Render environment variables
-
-- `BOT_TOKEN`: Telegram bot token.
-- `MONGODB_URI`: MongoDB connection URI for saved messages and persistent statistics.
-- `OWNER_IDS`: comma-separated Telegram user IDs allowed to use owner commands. Add any number of owner IDs in this single variable, separated by commas (for example: `123456789,987654321,555555555`). There is no configured owner-count limit. `ADMIN_IDS` and its legacy variants are not read.
+The [pinned Python implementation](https://github.com/rjk19137-spec/JoinBot/tree/16d4dfbb10b99d9c64eb6b4903f68e72188a43af), both original image paths and the legacy tests remain in the tree for comparison and rollback. Cloudflare bundles TypeScript and its imports only. Do not create a Render service from the old blueprint or run the Python poller against a webhook token.
 
 ## Commands
 
-**Available to everyone**
-- `/start`: Hᴇʟʟᴏ Wᴏʀʟᴅ ✨ — shows the configured welcome media, caption, and inline buttons. This is the only command exposed in the public command menu.
+| Audience | Command | Operation |
+| --- | --- | --- |
+| Private chats | /start | Show the welcome post and register the user. About and Back edit the post. |
+| Owners | /settings | Open the Start and Join settings pages. |
+| Owners | /setstart | Set or preview the caption, choose an image or GIF, edit four URL slots or toggle About. |
+| Owners | /default | Reset Start caption, media and buttons. Preserve About and Join settings. |
+| Owners | /joinmessage | Save, preview or remove the optional post-approval message. |
+| Owners | /empty | Remove only the Join message. |
+| Owners | /broadcast, /pbroadcast | Supply the source within 30 seconds. The second command also pins each successful copy. |
+| Owners | /stats | View registration, approval, Start and broadcast counts. Uptime describes the current isolate. |
+| Owners | /commands, /cancel | View commands or close setup and stop the owner's broadcast. |
 
-**Owner commands**
-1. `/start`: Hᴇʟʟᴏ Wᴏʀʟᴅ ✨.
-2. `/setstart`: opens the editable Start settings panel.
-3. `/default`: restores all built-in Start values and removes manually saved Start caption, media, and button settings.
-4. `/joinmessage`: opens Join Message settings to set, preview, or remove the post sent after successful join-request approval.
-5. `/empty`: removes the saved Join Message only; it does not clear the Start post.
-6. `/broadcast`: copies the next message to all registered users, preserving Telegram formatting, media, GIFs, and inline buttons. Broadcast content is not stored.
-7. `/stats`: shows live counters, registered users, and service uptime.
-8. `/cancel`: cancels setup or stops the active broadcast.
-9. `/commands`: opens or refreshes the owner command panel.
-10. `/settings`: opens the welcome and join message settings.
-11. `/pbroadcast`: broadcasts and pins the copied message in each chat.
+Use `{user_name}`, `{mention}`, `{bot_name}`, `{bot_mention}` and `{chat}` in custom text. Internal English UI formatting never wraps a custom post. The original asset is a PNG with a legacy .jpg filename. The default uses a same-bot Telegram photo ID. Keep the broadcast source until completion or manual reconciliation.
 
+## Local verification
 
-## Message variables
+Use Node 24.24.0 and npm with the committed lockfile. Python is only required for offline conversion and baseline checks.
 
-For the `/start` message configured through `/setstart`:
-- `{mention}`: clickable mention of the person who used `/start`.
-- `{bot_mention}`: bot's display name linked to its Telegram bot URL.
+```sh
+npm ci
+npm test
+node tests/bench.mjs
+npx wrangler d1 migrations apply joinbot --local
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -p 'offline*.py' -v
+```
 
-The Start message keyboard displays the enabled custom URL buttons in two fixed rows: Button 1 / Button 2, then Button 3 / Button 4. A single enabled button occupies its own row. The small-caps About button is placed last, below both custom-button rows, only while About is enabled. Custom button labels are delivered exactly in the text format entered by the owner.
+The Worker tests intercept all Telegram traffic and provision disposable D1 and durable storage. The benchmark uses simulated responses. For the entire original suite, use CPython 3.15.3 and an isolated MongoDB 8.0 on loopback port 27081, with no real credentials. Run `JOINBOT_LOCAL_TEST=1 python -m unittest discover -v`. The two GitHub workflows run checks only. No Cloudflare token is required.
 
-Tapping About edits the existing Start message in place. It keeps the same media or text/caption, removes all custom buttons, and displays only the small-caps Back button. Back restores the same Start message and its current enabled buttons. About and Back use stateless callback data and create no message-navigation or temporary database records. The About content itself is maintained only in the root-level `about.py` file.
+## Isolated deployment after authorization
 
-The owner `/setstart` panel uses one editable message for the settings pages and input instructions:
+1. Use a dedicated test bot, empty Cloudflare Free account resources and a test group. Keep the production poller and database separate. Confirm intended access with `npx wrangler login` and `npx wrangler whoami`.
+2. Run `npx wrangler d1 create joinbot-test`. Copy `wrangler.toml` to ignored `wrangler.local.toml`. Set a unique Worker name, database_name to joinbot-test and database_id to the returned ID. Enable workers_dev in that copy or configure a dedicated HTTPS route. Keep both namespace bindings and migration tags. Never reuse a namespace across bot identities.
+3. Run `npx wrangler d1 migrations apply joinbot-test --remote --config wrangler.local.toml`. Inspect the target before confirming. The tracked config uses a placeholder and exposes no public route.
+4. Create `private/` with mode 0700. Supply the six keys in [.dev.vars.example](.dev.vars.example) as strings in `private/secrets.json`, mode 0600. Use a random 32–256 character secret from letters, digits, underscore and hyphen. OWNER_IDS is a comma-separated list of positive private user IDs. BOT_USERNAME omits @. Never put credentials in shell arguments, tracked files or CI.
+5. The operator script reads environment variables from a secure shell. Set EXPECTED_BOT_ID and BOT_TOKEN, then use `node scripts/telegram.mjs info` to check identity and webhook state. Supply BOT_DISPLAY_NAME and BOT_USERNAME accordingly. Reuse a verified DEFAULT_PHOTO_ID from the same bot and asset. If none exists, only with explicit approval, set OWNER_IDS and OWNER_CHAT_ID for a test owner who started the bot. Run `node scripts/telegram.mjs upload-default --confirm-$EXPECTED_BOT_ID` once. Read the reference from `private/default-photo.json`. An interrupted upload leaves a review marker. Check the owner's chat before any further action.
+6. Validate with `npx wrangler deploy --dry-run --config wrangler.local.toml`. For an approved isolated deployment run `npx wrangler deploy --config wrangler.local.toml --secrets-file private/secrets.json`. Verify the resulting version and GET /health. Health checks configuration and D1 access. It cannot verify bot permissions.
+7. Stop any receiver using that test token. Set WEBHOOK_URL to the exact HTTPS URL ending in /telegram and WEBHOOK_SECRET to the deployed value. Set OWNER_IDS and any FORMER_OWNER_IDS. Run the following explicitly, using only the authorized test bot.
 
-- **START MESSAGE:** shows Caption (Added / Default), Media (Added / None), and About (Enabled / Disabled). Its buttons are Caption / Media and Buttons / About. About only toggles availability; its button label remains About.
-- **CAPTION:** Edit / See, Default, Back. See opens a Telegram popup with the current caption as plain text, without HTML tags. Default removes the saved caption and restores the code default. The edit prompt lists `{user_name}`, `{mention}`, `{bot_name}`, and `{bot_mention}` individually in monospace, each with its meaning.
-- **MEDIA:** Add / Remove (Remove is shown only when custom media exists), Back. Only images and GIFs are accepted.
-- **START BUTTONS:** shows each of the four fixed slots as ON or OFF, with matching toggle buttons in two rows. Turning a button off deletes its saved slot. Turning it on asks for its text first and URL second; the original text format is preserved.
+```sh
+node scripts/telegram.mjs menus --confirm-$EXPECTED_BOT_ID
+node scripts/telegram.mjs set --confirm-$EXPECTED_BOT_ID
+node scripts/telegram.mjs info
+```
 
-Navigation edits the active panel. Caption, media, button label, button URL and Join Message instructions arrive as separate italic messages without keyboards. Back targets are fixed by page and entry route. Prompts stay with that page until replaced or closed. A failed save leaves the original input available. Both parts of a custom button remain available until storage confirms the completed button. Telegram clients choose the displayed width.
+8. Check that the webhook matches and error dates and pending updates are clear. Promote the bot with permission to invite users. Test private Start, settings, join approval with and without prior Start, a small copy and pin, cancellation, and recovery after redeploy. Verify Telegram history and the D1 counters before considering any production change.
 
-The About page content is maintained in the root-level `about.py` file. Its existing copy is unchanged. Future About copy edits can be made in `about.py` without changing the rest of the bot.
+For removal use `node scripts/telegram.mjs remove --confirm-$EXPECTED_BOT_ID` with the same URL and identity variables. Pending updates are retained. Follow [the rollback procedure](OPERATIONS.md) before restarting any poller.
 
-For `/joinmessage`:
-- `{mention}`: clickable mention of the user whose request was approved.
-- `{chat}`: destination group/channel name.
-- `{bot_mention}`: bot's display name linked to its Telegram bot URL.
-
-Saved messages retain Telegram file IDs, captions, formatting entities and inline buttons. Legacy GridFS records can still be sent and their returned file IDs are cached.
-
-## Broadcast recovery
-
-Keep the source message available until delivery finishes. The `broadcasts` collection stores one job per owner with its source ID, inline keyboard, a recipient snapshot reference, position, copy or pin step, counters and retry deadline. A confirmed FloodWait resumes the same step. A restart with an uncertain send leaves the job in `review`. Check the destination before sending again. Use `/cancel` to close or stop a job. Cancelled jobs do not restart.
-
-Recipient IDs for new jobs live in broadcast_pages in pages of 1,024. Existing inline recipient lists remain readable. Pin, copy and completion notification have separate recovery points. A review entry calls for manual inspection of the destination and source. Do not replay it automatically.
-
-## Default /start image
-
-The built-in Start image is loaded from `assets/default_start.jpg` when no custom media is saved.
-
-To change it:
-1. Prepare the new image as PNG or JPEG. The bundled image is PNG with a legacy .jpg filename.
-2. Replace `assets/default_start.jpg` with your image, keeping the exact filename and folder path.
-3. Confirm deployment authorization before publishing to `main`.
-4. Render will auto-deploy the new commit; after deployment, send `/start` to test it.
-
-The root-level `default_start.jpg` is not used by the current /start handler. The active image path is `assets/default_start.jpg`. You can also use `/setstart` to save a custom Telegram text or media welcome message without editing the repository.
-
-## Operations and recovery
-
-The bot approves first. A Join Message is attempted only after Telegram confirms approval. Telegram may revoke temporary contact permission as soon as the join request is processed. Delivery to a user who never started the bot cannot be guaranteed. See [ChatJoinRequest](https://core.telegram.org/bots/api#chatjoinrequest).
-
-The only normal periodic outbound work is the 25-second getUpdates long poll, MongoDB driver monitoring and a poller ownership renewal every 45 seconds. The 90-second lease in runtime prevents concurrent pollers that share the same database. Use a dedicated database per bot. On a 409 conflict or lease loss, check for another instance before restarting. Readiness requires an active poller, a recent successful poll or a known wait, and a writable server in the local driver topology. /health returns 503 while starting or unhealthy without querying MongoDB. Render Free can sleep after 15 minutes without inbound traffic. Outbound long polling cannot guarantee continuous service.
-
-New private /start registrations use a numeric users._id and registered=true. The original CSV and older user rows stay in place. Startup reads legacy members into a compact sorted array. Never run two versions against one database. Existing settings, statistics and GridFS content stay in their existing collections. Legacy Start fields can be split on opening Start settings, with the old record marked split. The bundled photo reference is keyed by bot ID and SHA-256 of the asset.
-
-The poller checkpoints joins in `join_updates` and accepted private updates in `receipts` before advancing the offset. Indexed receipt queues run up to four owner and four public handlers independently of approvals. Each destination has one active handler per lane. Owner cancellation interrupts setup waits and closes the broadcast in storage before waiting to send a reply. The queue reads MongoDB on arrival, completion and recovery. There is no idle scan.
-
-Only source references and routing data are needed to queue editor input. Up to 256 original input messages are held in memory. If input is unavailable, reopen the editor and resend the original. A new process sends interrupted session-bound work to review. A confirmed rate refusal can retain the exact outbound payload until retry, including formatted private content. Media uploads use a reference and digest. Protect access to the database and backups accordingly.
-
-`cooldowns` stores absolute retry deadlines. An explicit bot-wide signal covers all calls. Unscoped sends, edits, copies and pins share a deadline across chats. Other unscoped calls share a deadline by method. Telegram [documents a delay](https://core.telegram.org/bots/api#responseparameters) without a reliable scope field, so the bot cannot determine every implicit limit. An explicit chat or method hint narrows the gate. Already in-flight requests cannot be withdrawn.
-
-Inspect `join_updates` and `receipts` in review, active broadcast review jobs and `broadcast_reviews` before retrying manually. Compare the operation ID, stage, destination and confirmed message IDs against authorized chat history. A missing reply can mean Telegram accepted a mutation. Never automatically replay it. Completed receipts have a two-day TTL. New join and command review records and archived broadcast reviews have a 30-day TTL. Handle them before expiry. Active broadcast reviews stay open until resolved with /cancel. MongoDB TTL cleanup is asynchronous.
-
-Read [VERIFICATION.md](VERIFICATION.md) for the test scope and measured costs.
-
-## Release and rollback
-
-The blueprint enables automatic deployment. Plan a controlled cutover with the old poller stopped before starting its replacement. A replacement waiting on a live lease will not report ready. Verify the Python override, MongoDB index privileges, a database backup and a tested restore on disposable data. Check for pending work and retain every active broadcast source.
-
-The rollback point for this correction is `ebefb2fca1f14a59547a5735c0be245561bdc5fb`. Stop new work, allow pending receipts, broadcasts and deadlines to finish and stop the poller. Back up MongoDB and verify the restore on disposable data. Reconcile uncertain actions before reverting the correction commit on main. The older worker cannot consume the new waiting receipts or enforce shared cooldowns. Keep all collections and prefer a forward fix if work remains. Check readiness and single poller ownership after replacement.
