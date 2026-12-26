@@ -13,8 +13,12 @@ export interface Env {
   BOT_DISPLAY_NAME: string;
   DEFAULT_PHOTO_ID?: string;
 }
-export const owner = (e: Env, id: number) =>
-  e.OWNER_IDS.split(/[,;\s]+/).includes(String(id));
+let ownerCache:{source:string;ids:Set<string>}|undefined;
+export const owner=(e:Env,id:number)=>{
+  if(typeof e.OWNER_IDS!=="string")return false;
+  if(!ownerCache||ownerCache.source!==e.OWNER_IDS)ownerCache={source:e.OWNER_IDS,ids:new Set(e.OWNER_IDS.split(/[,;\s]+/).filter(Boolean))};
+  return ownerCache.ids.has(String(id));
+};
 export const cmd = (m: Data) =>
   m.text?.trim().split(/[\s@]/)[0]?.toLowerCase() ?? "";
 export const esc = (v: string) =>

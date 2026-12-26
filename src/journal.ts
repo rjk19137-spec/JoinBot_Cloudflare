@@ -1,8 +1,11 @@
 import type { Data, Env } from "./ui";
-export class Pause {
-  constructor(public until: number) {}
+import {telegramRequest,messageId,rateGate,type GateQuery,type GateUpdate,type TelegramReply} from "./telegram";
+export class Pause extends Error {
+  constructor(public until: number) {super("Waiting for durable deadline");this.name="Pause";}
 }
-export class Review {}
+export class Review extends Error {constructor(){super("Operation requires review");this.name="Review";}}
+export type MutationReceipt={ok?:boolean;mid?:number;unknown?:boolean;replace?:boolean};
+export type Flight={key:string;method:string;chat?:string|number;user?:number;message?:number;time?:number};
 export type Job = {
   id: number;
   uid: number;
@@ -10,12 +13,12 @@ export type Job = {
   at: number;
   update: Data;
   steps: Data;
-  flight?: Data;
-  review?: Data;
-  gate?: Data;
+  flight?: Flight;
+  review?: Flight;
+  gate?: GateUpdate;
   failures?: number;
 };
-export function scopes(method: string, chat?: string) {
+export function scopes(method: string, chat?: string|number) {
   const keys = ["bot", method];
   if (/^(send|copy|editMessage|pin)/.test(method)) keys.push("messages");
   if (chat) keys.push("chat:" + chat);
@@ -53,7 +56,7 @@ export function refusal(
         ? "chat:" + p.chat_id
         : scope === "method"
           ? method
-          : scopes(method).at(-1);
+          : scopes(method).at(-1)!;
   return { key, until: now + delay };
 }
 // Coalesce checks arriving in the same microtask. No cached permits or timers.
@@ -131,17 +134,9 @@ export class Journal {
       return r.results[0]?.applied === 1;
     });
   }
-  async gate(data: Data) {
-    if(this.batch && data.keys)return this.batch.check(data.keys);
-    const stub = this.e.ACTORS.getByName("limits");
-    const r = await stub.fetch("https://internal/limits", {
-      method: "POST",
-      body: JSON.stringify(data),
-    });
-    if (!r.ok) throw Error();
-    const due=Number(await r.text());
-    if(!Number.isFinite(due)||due<0)throw Error("Invalid rate gate result");
-    return due;
+  async gate(data: GateQuery|GateUpdate) {
+    if(this.batch && "keys" in data)return this.batch.check(data.keys);
+    return rateGate(this.e,data);
   }
   async publish() {
     if (this.j.gate) {
@@ -171,30 +166,9 @@ export class Journal {
       time: Date.now(),
     };
     await this.save();
-    let r: Data,
-      header: string | null = null;
+    let r:TelegramReply,header:string|null;
     try {
-      const response = await fetch(
-        "https://api.telegram.org/bot" + this.e.BOT_TOKEN + "/" + method,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(p),
-          redirect: "manual",
-          signal: AbortSignal.timeout(15000),
-        },
-      );
-      header = response.headers.get("Retry-After");
-      r = await response.json<Data>().catch(() => ({}));
-      if (response.status === 429 || r?.error_code === 429)
-        r = { ...r, ok: false, error_code: 429 };
-      else if (
-        !r ||
-        typeof r.ok !== "boolean" ||
-        (r.ok && !response.ok) ||
-        response.status >= 500
-      )
-        throw Error();
+      ({reply:r,header}=await telegramRequest(this.e,method,p));
     } catch {
       console.warn("Telegram operation outcome uncertain", {method});
       return this.record(key, { unknown: true });
@@ -216,13 +190,13 @@ export class Journal {
       method.startsWith("edit")
     )
       return this.record(key, { ok: true, mid: p.message_id });
-    if (!r.ok && ![400, 403].includes(r.error_code))
+    if (!r.ok && ![400, 403].includes(r.error_code??0))
       return this.record(key, { unknown: true });
-    const mid = r.result?.message_id;
+    const mid = messageId(r.result);
     if (
       r.ok &&
       (/^(send|copy)/.test(method)
-        ? !Number.isSafeInteger(mid) || mid <= 0
+        ? mid===undefined
         : !method.startsWith("edit") && r.result !== true)
     )
       return this.record(key, { unknown: true });
@@ -236,20 +210,21 @@ export class Journal {
         ),
     });
   }
-  async record(key: string, result: Data) {
+  async record(key: string, result: MutationReceipt) {
+    const records:Record<string,unknown>={};
     if (result.unknown) {
       this.j.review = this.j.flight;
       const suffix=this.key.startsWith("broadcast-item:") ? this.key.split(":").at(-1)+":"+key : key;
-      await this.s.put("review:" + this.j.id + ":" + suffix, {
+      records["review:" + this.j.id + ":" + suffix] = {
         ...this.j.flight,
         id: this.j.id,
         source: this.j.update.source,
         copied: this.j.update.copied,
-      });
+      };
     }
     delete this.j.flight;
     this.j.steps[key] = result;
-    await this.save();
+    await this.s.put({...records,[this.key]:this.j});
     return result;
   }
 }

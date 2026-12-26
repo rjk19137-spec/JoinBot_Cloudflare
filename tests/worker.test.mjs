@@ -35,6 +35,8 @@ test("workerd with real SQLite DO alarms and D1", async (t) => {
         403,
       );
       assert.equal(await send({}), 400);
+      assert.equal(await send(null),400);
+      assert.equal(await send({update_id:5,message:{from:{id:11},chat:{id:11,type:"private"},message_id:1,photo:{}}}),400);
       assert.equal(await send({ x: "a".repeat(65536) }), 413);
       assert.equal(await send({ update_id: 1, chat_join_request: {} }), 400);
       assert.equal(

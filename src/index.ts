@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { cmd, owner, type Data, type Env } from "./ui";
+import {route,isObject} from "./protocol";
+export {route};
 import { Journal, GateBatch, Pause, Review, type Job, cancelled } from "./journal";
 import { join, handle, type Result } from "./handlers";
 import { broadcast } from "./broadcast";
@@ -7,50 +9,8 @@ import { INFO_CRON, enqueueInfo, refreshInfo, readBotInfo } from "./bot-info";
 import { enqueueActivation, runActivation } from "./activation";
 import { enqueueMenus, runMenus } from "./menus";
 const reply = (status = 200) => new Response(null, { status });
-const id = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
 const ttl = 172800000;
 const pad = (n: number) => String(n).padStart(16, "0");
-export function route(u: Data) {
-  if (
-    !Number.isSafeInteger(u?.update_id) ||
-    u.update_id < 0 ||
-    [u.message, u.callback_query, u.chat_join_request].filter(Boolean)
-      .length !== 1
-  )
-    return;
-  const a = u.chat_join_request,
-    q = u.callback_query,
-    m = u.message ?? q?.message;
-  if (a) {
-    if (
-      [
-        a.from?.first_name,
-        a.from?.last_name,
-        a.chat?.title,
-        a.chat?.username,
-      ].some((v) => v != null && typeof v !== "string") ||
-      !id(a.from?.id) ||
-      !id(Math.abs(a.chat?.id)) ||
-      typeof a.chat.id !== "number" ||
-      (a.user_chat_id != null && !id(a.user_chat_id))
-    )
-      return;
-    return "join:" + (u.update_id % 32);
-  }
-  const uid = q ? q.from?.id : m?.from?.id;
-  if (
-    !id(uid) ||
-    !m?.chat ||
-    !Number.isSafeInteger(m.chat.id) ||
-    !id(m?.message_id) ||
-    (m.text != null && typeof m.text !== "string") ||
-    (q && (!q.id || typeof q.data !== "string"))
-  )
-    return;
-  return m.chat?.type === "private" && m.chat.id === uid
-    ? "user:" + uid
-    : "ignore";
-}
 function matches(value: string | null, expected: string | undefined) {
   if (!expected || expected.length < 32 || !value) return false;
   const enc = new TextEncoder(),
@@ -131,7 +91,9 @@ export default {
         }
         chunks.push(value);
       }
-      u = JSON.parse(await new Blob(chunks).text());
+      const decoded:unknown = JSON.parse(await new Blob(chunks).text());
+      if(!isObject(decoded))return reply(400);
+      u=decoded;
     } catch {
       return reply(400);
     }
@@ -265,9 +227,11 @@ export class Actor extends DurableObject<Env> {
         return Response.json(checks.map(keys=>Math.max(0,...keys.map(k=>map.get(k)??0))));
       }
       if (u.keys) {
+        if(!Array.isArray(u.keys)||u.keys.length<1||u.keys.length>4||u.keys.some((k:unknown)=>typeof k!=="string"||k.length>100))return reply(400);
         const map = await this.s.get<number>(u.keys as string[]);
         return new Response(String(Math.max(0, ...map.values())));
       }
+      if(typeof u.key!=="string"||!u.key||u.key.length>100||!Number.isSafeInteger(u.until)||u.until<0)return reply(400);
       await this.s.transaction(async (t) => {
         const prior=(await t.get<number>(u.key))??0;
         const until=Math.max(u.until,prior);
@@ -278,6 +242,7 @@ export class Actor extends DurableObject<Env> {
       });
       return reply();
     }
+    if(!route(u)?.startsWith("user:"))return reply(400);
     const uid = (u.callback_query ?? u.message).from.id,
       at = Date.now(),
       n = u.update_id;
@@ -475,8 +440,9 @@ const ready = (j: Job) => "due:" + pad(j.due) + ":" + pad(j.id);
 export class Join extends DurableObject<Env> {
   async fetch(r: Request) {
     if (new URL(r.url).pathname === "/repair") return repair(this.ctx.storage);
-    const u = await r.json<Data>(),
-      a = u.chat_join_request,
+    const u = await r.json<Data>();
+    if(!route(u)?.startsWith("join:"))return reply(400);
+    const a = u.chat_join_request,
       at = Date.now();
     const { id, first_name, last_name, username, is_bot } = a.from;
     const chat = {

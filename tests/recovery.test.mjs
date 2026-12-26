@@ -934,3 +934,30 @@ test("cold concurrent identity requests share a single getMe",async(t)=>{
   assert.ok(replies.every(r=>r.status===200));
   assert.equal(f.calls.filter(c=>c.method==="getMe").length,1);
 });
+
+test("protocol rejects malformed update shapes without throwing",()=>{
+  for(const value of [null,[],false,1,{}, {update_id:1,message:true},
+    {update_id:1,message:{from:{id:11},chat:{id:11,type:"private"},message_id:1,photo:{}}},
+    {update_id:1,message:{from:{id:11},chat:{id:11,type:"private"},message_id:1,entities:[{offset:-1,length:1,type:"bold"}]}},
+    {update_id:1,callback_query:{id:5,data:"about:open",from:{id:11},message:{chat:{id:11,type:"private"},message_id:1}}},
+    {update_id:1,chat_join_request:{from:{id:11},chat:{id:"-1"}}}])assert.equal(route(value),undefined);
+  assert.equal(route(message(1)),"user:11");
+  assert.equal(route(event(1)),"join:1");
+});
+test("Telegram transport preserves 429 header even without JSON",async(t)=>{
+  const f=fixture(t),j=job();
+  const x=new Journal(f.e,f.s,"q:1",j);
+  t.mock.method(globalThis,"fetch",async()=>new Response("not JSON",{status:429,headers:{"Retry-After":"60"}}));
+  await assert.rejects(x.tg("send","sendMessage",{chat_id:11,text:"test"}),e=>e instanceof Pause&&e.until>Date.now()+59000);
+  assert.equal(j.steps.send,undefined);
+});
+test("review checkpoint and uncertain receipt are written together",async(t)=>{
+  const f=fixture(t),j=job();
+  const x=new Journal(f.e,f.s,"q:1",j);
+  j.flight={key:"send",method:"sendMessage",chat:11};
+  const r=await x.tg("send","sendMessage",{chat_id:11,text:"test"});
+  assert.equal(r.unknown,true);
+  assert.equal((await f.s.get("q:1")).steps.send.unknown,true);
+  assert.ok(await f.s.get("review:1:send"));
+  assert.equal(f.calls.length,0);
+});
