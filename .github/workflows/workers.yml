@@ -10,6 +10,10 @@ jobs:
   worker:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    services:
+      mongo:
+        image: mongo:8.0
+        ports: ["27081:27017"]
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -22,4 +26,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: node tests/bench.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15.3"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p "offline*.py" -v
+      - run: python bench.py
+      - run: /usr/bin/time -v node tests/bench.mjs
+      - run: JOINBOT_LOCAL_TEST=1 python bench_network.py

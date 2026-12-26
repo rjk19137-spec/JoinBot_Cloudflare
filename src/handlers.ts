@@ -1,15 +1,21 @@
 import {cmd,extract,owner,page,panel,post,validUrl,type Data} from './ui'
 import {Journal,Review,cancelled,type Job} from './journal'
 import {welcome} from './content'
-import {commands} from './menu'
+import commands from '../scripts/menu.json'
 export async function join(x:Journal){
  const a=x.j.update.chat_join_request
  const r=await x.tg('approve','approveChatJoinRequest',{chat_id:a.chat.id,user_id:a.from.id})
- await x.effect(r.ok?'approved':r.unknown?'unresolved':'failed')
- if(!r.ok||!a.user_chat_id)return
- const {c}=await x.config()
- if(c.join){
- const {method,payload}=post(x.e,c,a.from,a.chat,'join')
+ const snapshot=await x.once('account',async()=>{
+ const db=x.e.DB
+ const kind=r.ok?'approved':r.unknown?'unresolved':'failed'
+ const [_,read]=await db.batch<Data>([
+ db.prepare("INSERT OR IGNORE INTO effects(id,kind,patch) SELECT ?,?,CASE WHEN ? THEN json_extract(doc,'$.join') END FROM config WHERE id=1").bind(x.j.id,kind,!!(r.ok&&a.user_chat_id)?1:0),
+ db.prepare('SELECT patch FROM effects WHERE id=?').bind(x.j.id)])
+ if(!read.results.length)throw Error()
+ return JSON.parse(read.results[0].patch??'null')
+ })
+ if(snapshot){
+ const {method,payload}=post(x.e,{join:snapshot},a.from,a.chat,'join')
  await x.tg('welcome',method,{chat_id:a.user_chat_id,...payload})
  }
 }

@@ -8,12 +8,14 @@ export function scopes(method:string,chat?:string){
  if(chat)keys.push('chat:'+chat)
  return keys
 }
-export function refusal(r:Data,method:string,p:Data,now:number){
- const x=r.parameters||{},n=x.retry_after
- if(!Number.isSafeInteger(n)||n<=0||!Number.isSafeInteger(now+n*1000))return
+export function refusal(r:Data,method:string,p:Data,now:number,header?:string|null){
+ const x=r.parameters||{},description=String(r.description||'')
+ const seconds=[x.retry_after,header,description.match(/retry after\s+([0-9.]+)/i)?.[1]].map(Number).filter(v=>Number.isFinite(v)&&v>0)
+ const delay=Math.ceil(1000*Math.max(...seconds,r.error_code===429&&!seconds.length?1:0))
+ if(!delay||!Number.isSafeInteger(now+delay))return
  const scope=x.scope??x.retry_scope??r.scope
- const key=scope==='global'||scope==='bot'||x.global?'bot':scope==='chat'&&p.chat_id?'chat:'+p.chat_id:scope==='method'?method:scopes(method).at(-1)
- return {key,until:now+n*1000}
+ const key=scope==='global'||scope==='bot'||x.global===true||/\b(global|bot[- ]wide)\b/i.test(description)?'bot':scope==='chat'&&p.chat_id?'chat:'+p.chat_id:scope==='method'?method:scopes(method).at(-1)
+ return {key,until:now+delay}
 }
 export class Journal{
  calls=0
@@ -60,15 +62,17 @@ export class Journal{
  const due=await this.gate({keys:scopes(method,p.chat_id)})
  if(due>Date.now())throw new Pause(due)
  if(this.key==='broadcast'&&await cancelled(this.s,j))throw new Pause(Date.now())
- j.flight={key,method,chat:p.chat_id,message:p.message_id,time:Date.now()}
+ j.flight={key,method,chat:p.chat_id,user:p.user_id,message:p.message_id,time:Date.now()}
  await this.save()
- let r:Data
+ let r:Data,header:string|null=null
  try{
  const response=await fetch('https://api.telegram.org/bot'+this.e.BOT_TOKEN+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p),redirect:'manual',signal:AbortSignal.timeout(15000)})
- r=await response.json<Data>()
- if(!r||typeof r.ok!=='boolean')throw Error()
+ header=response.headers.get('Retry-After')
+ r=await response.json<Data>().catch(()=>({}))
+ if(response.status===429||r?.error_code===429)r={...r,ok:false,error_code:429}
+ else if(!r||typeof r.ok!=='boolean'||(r.ok&&!response.ok)||response.status>=500)throw Error()
  }catch{return this.record(key,{unknown:true})}
- const gate=!r.ok&&refusal(r,method,p,Date.now())
+ const gate=!r.ok&&refusal(r,method,p,Date.now(),header)
  if(gate){
  delete j.flight;j.gate=gate;j.due=gate.until
  await this.save();await this.publish()
@@ -78,7 +82,7 @@ export class Journal{
  if(!r.ok&&/message is not modified/i.test(description)&&method.startsWith('edit'))return this.record(key,{ok:true,mid:p.message_id})
  if(!r.ok&&(![400,403].includes(r.error_code)))return this.record(key,{unknown:true})
  const mid=r.result?.message_id
- if(r.ok&&(/^(send|copy)/.test(method)?!Number.isSafeInteger(mid):!method.startsWith('edit')&&r.result!==true))return this.record(key,{unknown:true})
+ if(r.ok&&(/^(send|copy)/.test(method)?!Number.isSafeInteger(mid)||mid<=0:!method.startsWith('edit')&&r.result!==true))return this.record(key,{unknown:true})
  return this.record(key,{ok:r.ok,mid,replace:r.error_code===400&&/message to edit not found|message can't be edited|message can not be edited/i.test(description)})
  }
  async record(key:string,result:Data){

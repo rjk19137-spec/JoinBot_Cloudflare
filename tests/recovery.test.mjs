@@ -1,0 +1,258 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {DatabaseSync} from 'node:sqlite'
+import {menus,registration} from '../scripts/telegram.mjs'
+// Exercise the exact dry-run code with a controlled clock and faulting storage.
+// The independent workerd suite uses the unmodified bundle and actual bindings.
+const source=readFileSync('dist/index.js','utf8').replace('import { DurableObject } from "cloudflare:workers";',
+ 'class DurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} }')
+const {Actor,Join,Journal,Pause,handle,broadcast,refusal,scopes,render,page,keyboard,post,validUrl,route}=await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport {Journal,Pause,handle,broadcast,refusal,scopes,render,page,keyboard,post,validUrl}').toString('base64'))
+class Store{
+ map=new Map()
+ writes=0;reads=0
+ async get(k){
+ if(Array.isArray(k))return new Map(k.filter(x=>this.map.has(x)).map(x=>[x,this.map.get(x)]))
+ this.reads++;return structuredClone(this.map.get(k))
+ }
+ async put(k,v){
+ if(typeof k==='object'){for(const [a,b] of Object.entries(k))await this.put(a,b);return}
+ this.writes++;this.map.set(k,structuredClone(v))
+ }
+ async delete(keys){for(const k of [keys].flat())if(this.map.delete(k))this.writes++}
+ async list({prefix,end,limit}){
+ const rows=[...this.map].filter(([k])=>k.startsWith(prefix)&&(!end||k<end)).sort(([a],[b])=>a<b?-1:1).slice(0,limit)
+ this.reads+=rows.length
+ return new Map(structuredClone(rows))
+ }
+ async setAlarm(at){if(this.failAlarm)throw Error('disk');this.at=at}
+ async getAlarm(){return this.at??null}
+ async transaction(fn){
+ const snapshot=structuredClone(this.map),at=this.at
+ try{return await fn(this)}catch(e){this.map=snapshot;this.at=at;throw e}
+ }
+}
+const request=u=>new Request('https://internal/accept',{method:'POST',body:JSON.stringify(u)})
+const event=(n=1)=>({update_id:n,chat_join_request:{chat:{id:-1},from:{id:n,first_name:'Alice'},user_chat_id:n}})
+const message=(n=1,text='/settings')=>({update_id:n,message:{text,message_id:n,from:{id:11},chat:{id:11,type:'private'}}})
+const job=(u=message())=>({id:u.update_id,at:Date.now(),uid:11,due:0,update:u,steps:{}})
+function fixture(t){
+ const db=new DatabaseSync(':memory:');db.exec(readFileSync('migrations/0001.sql','utf8'))
+ t.after(()=>db.close())
+ const calls=[],s=new Store(),limits=new Store(),control={}
+ const e={BOT_TOKEN:'1:fake',OWNER_IDS:'11,22',BOT_USERNAME:'bot',BOT_DISPLAY_NAME:'Test',DEFAULT_PHOTO_ID:'file',
+ DB:{
+ prepare(sql){const st=db.prepare(sql);let args=[]
+ return {bind(...a){args=a;return this},async run(){if(control.disk)throw Error('disk');return st.run(...args)},async all(){return {results:st.all(...args)}},async first(k){const r=st.get(...args);return k?r?.[k]:r}}},
+ async batch(q){
+ if(control.disk)throw Error('disk')
+ db.exec('BEGIN')
+ try{const r=[];for(const v of q)r.push(await v.all());db.exec('COMMIT');if(control.lost){control.lost=false;throw Error('lost ack')}return r}
+ catch(err){if(db.isTransaction)db.exec('ROLLBACK');throw err}
+ }},
+ ACTORS:{getByName:()=>({fetch:(url,init)=>new Actor({storage:limits},e).fetch(new Request(url,init))})}
+ }
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+ const method=url.split('/').pop(),p=JSON.parse(init.body)
+ calls.push({method,p})
+ const result=control.fn?.(method,p)
+ return Response.json(result??{ok:true,result:/^(send|copy|edit)/.test(method)?{message_id:111}:true})
+ })
+ const actor=(C=Join)=>new C({storage:s},e)
+ async function fire(C=Join){s.at=null;await actor(C).alarm()}
+ return {db,e,s,control,calls,actor,fire,limits}
+}
+const wait=n=>({ok:false,error_code:429,parameters:{retry_after:n}})
+for(const n of [1,10,60,300,3600,86400,99999]){
+ test('full retry_after '+n+' through cold instance, duplicate early alarm, repeated wait and TTL',async t=>{
+ let now=1_000_000;t.mock.method(Date,'now',()=>now)
+ const {actor,fire,calls,control,s,db}=fixture(t)
+ control.fn=()=>calls.length<3?wait(n):undefined
+ await actor().fetch(request(event()))
+ for(let k=0;k<2;k++){
+ await fire();assert.equal(s.at,now+n*1000)
+ now=s.at-1;await fire();assert.equal(calls.length,k+1)
+ now++
+ }
+ await fire();await fire();assert.equal(calls.length,3)
+ assert.equal(db.prepare('select approved from stats').get().approved,1)
+ now=s.at;await fire();assert.equal(s.at,null);assert.equal(s.map.size,1)
+ })
+}
+for(const [k,method,expected] of [['chat','sendMessage','chat:11'],['global','copyMessage','bot'],['method','editMessageText','editMessageText'],[undefined,'pinChatMessage','messages'],[undefined,'approveChatJoinRequest','approveChatJoinRequest']]){
+ test('429 scope '+expected,()=>{
+ const g=refusal({...wait(10),scope:k},method,{chat_id:11},10)
+ assert.deepEqual(g,{key:expected,until:10010});assert.ok(scopes(method,11).includes(g.key))
+ })
+}
+test('failed alarm and inbox insertion roll back together',async t=>{
+ const {s,actor}=fixture(t);s.failAlarm=true
+ await assert.rejects(actor().fetch(request(event())))
+ assert.equal(s.map.size,0)
+ await assert.rejects(actor(Actor).fetch(request(message())))
+ assert.equal(s.map.size,0)
+})
+test('admission limits prevent partial receipt writes',async t=>{
+ const {s,actor}=fixture(t);await s.put('size',512)
+ assert.equal((await actor().fetch(request(event()))).status,503)
+ assert.equal((await actor(Actor).fetch(request(message()))).status,503)
+ assert.equal(s.map.size,1)
+})
+test('lost D1 ACK, restart and duplicate webhook preserve exactly one count',async t=>{
+ let now=1000;t.mock.method(Date,'now',()=>now)
+ const {actor,fire,control,db,calls,s}=fixture(t)
+ control.lost=true
+ await actor().fetch(request(event()));await fire()
+ now=s.at;await actor().fetch(request(event()));await fire()
+ assert.equal(calls.length,1);assert.equal(db.prepare('select approved from stats').get().approved,1)
+ assert.equal(db.prepare('select count(*) n from effects').get().n,0)
+})
+test('approval can finish before storage recovers',async t=>{
+ let now=123;t.mock.method(Date,'now',()=>now)
+ const {actor,fire,control,calls,s}=fixture(t)
+ control.disk=true;await actor().fetch(request(event()));await fire()
+ assert.equal(calls[0].method,'approveChatJoinRequest')
+ control.disk=false;now=s.at;await fire();assert.equal(calls.length,1)
+})
+test('lost mutation receipt is held without automatic replay or private payload in review',async t=>{
+ const {actor,fire,s,calls,db}=fixture(t)
+ await actor().fetch(request(event()))
+ const [k,j]=[...s.map].find(([a])=>a.startsWith('due:'))
+ j.flight={method:'approveChatJoinRequest',key:'approve',chat:-1}
+ await s.put(k,j);await fire()
+ assert.equal(calls.length,0);assert.equal(db.prepare('select unresolved from stats').get().unresolved,1)
+ assert.doesNotMatch(JSON.stringify(await s.get('review:1:approve')),/Alice/)
+})
+test('welcome snapshot survives exact wait and settings change',async t=>{
+ let now=10;t.mock.method(Date,'now',()=>now)
+ const {actor,fire,s,calls,db,control}=fixture(t)
+ db.exec("UPDATE config SET doc='{\"join\":{\"text\":\"A\"}}'")
+ control.fn=()=>calls.length===2?wait(60):undefined
+ await actor().fetch(request(event()));await fire();now=s.at
+ db.exec("UPDATE config SET doc='{}'");await fire()
+ assert.deepEqual(calls.map(r=>r.p.text),[undefined,'A','A'])
+})
+test('queued owner commands sort by update and survive cancellation',async t=>{
+ const {actor,fire,calls}=fixture(t)
+ for(const v of [message(3,'/cancel'),message(2,'/stats'),message(1)])await actor(Actor).fetch(request(v))
+ for(let i=0;i<3;i++)await fire(Actor)
+ assert.match(calls[0].p.text,/SETTINGS/);assert.match(calls[2].p.text,/STATISTICS/);assert.match(calls[4].p.text,/cancelled/)
+})
+test('late input never mutates a newer editor',async t=>{
+ const {actor,fire,calls,s}=fixture(t)
+ await actor(Actor).fetch(request(message(5)));await fire(Actor)
+ await actor(Actor).fetch(request(message(2,'/default')));await fire(Actor)
+ assert.equal(calls.length,2);assert.ok(await s.get('review:2'))
+})
+test('failed replacement keeps working UI, command and editor',async t=>{
+ const {actor,fire,calls,s,control}=fixture(t)
+ await s.put('ui',{mid:9,input:'edit'})
+ control.fn=()=>({ok:false,error_code:403})
+ await actor(Actor).fetch(request(message()));await fire(Actor)
+ assert.equal(calls.length,1);assert.equal((await s.get('ui')).mid,9)
+})
+test('save outage keeps both button inputs and does not delete',async t=>{
+ const {actor,fire,calls,s,control}=fixture(t)
+ await s.put('ui',{mid:9,input:'b1',label:'MiXeD',labelId:7,rev:0})
+ control.disk=true
+ await actor(Actor).fetch(request(message(8,'https://example.org')));await fire(Actor)
+ assert.equal(calls.length,0);assert.equal((await s.get('ui')).labelId,7)
+ assert.ok((await s.list({prefix:'q:',limit:1})).size)
+})
+test('configuration CAS rejects concurrent stale writes and duplicate effects',async t=>{
+ const {s,e,db}=fixture(t)
+ const a=new Journal(e,s,'a',job()),b=new Journal(e,s,'b',job(message(2)))
+ assert.ok(await a.effect('save',{b1:{text:'1'}},0))
+ assert.equal(await b.effect('save',{b2:{text:'2'}},0),false)
+ assert.equal(db.prepare('select rev from config').get().rev,1)
+})
+test('edit rejection permits replacement, confirmation before cleanup',async t=>{
+ const {s,e,calls,control}=fixture(t)
+ control.fn=m=>m==='editMessageText'?{ok:false,error_code:400,description:"message can't be edited"}:undefined
+ const u={update_id:2,callback_query:{id:'q',from:{id:11},data:'v1|start',message:{message_id:9}}}
+ const r=await handle(new Journal(e,s,'a',job(u)),{mid:9,rev:0,actions:['v1|start']})
+ assert.equal(r.ui.mid,111);assert.deepEqual(calls.map(c=>c.method),['answerCallbackQuery','editMessageText','sendMessage','deleteMessages'])
+})
+function batch(f,n=3){
+ for(let i=1;i<=n;i++)f.db.prepare('insert into users(uid) values(?)').run(String(i))
+ const j=job();j.update={source:88,progress:77,pin:true,high:n,cursor:0,delivered:0,pinned:0,failed:0,pinFailed:0,state:'active'}
+ return j
+}
+test('keyset pagination over 129 recipients, excludes later registration',async t=>{
+ const f=fixture(t),j=batch(f,129);f.db.exec("insert into users(uid) values('999')")
+ await f.s.put('broadcast',j)
+ for(let i=0;i<70&&await f.s.get('broadcast');i++)await f.fire(Actor)
+ const copies=f.calls.filter(v=>v.method==='copyMessage')
+ assert.equal(new Set(copies.map(c=>c.p.chat_id)).size,129)
+ assert.equal(copies.length,129);assert.equal((await f.s.get('last')).pinned,129)
+})
+test('permanent pin failures never change delivery count',async t=>{
+ const f=fixture(t),j=batch(f,1)
+ f.control.fn=m=>m==='pinChatMessage'?{ok:false,error_code:403}:undefined
+ await f.s.put('broadcast',j);await f.fire(Actor);await f.fire(Actor)
+ const last=await f.s.get('last');assert.equal(last.delivered,1);assert.equal(last.pinFailed,1)
+})
+test('interrupt after confirmed copy resumes pin with persisted ID',async t=>{
+ const f=fixture(t),j=batch(f,1)
+ j.steps.copy={ok:true,mid:123};await f.s.put('broadcast',j)
+ await f.fire(Actor);assert.equal(f.calls[0].method,'pinChatMessage');assert.equal(f.calls[0].p.message_id,123)
+})
+for(const phase of ['copy','pin','report']){
+ test('ambiguous '+phase+' stays in review across cancel',async t=>{
+ const f=fixture(t),j=batch(f,1)
+ if(phase==='pin')j.update.copied=77
+ if(phase==='report')j.update.state='completed'
+ j.flight={key:phase,method:phase,chat:'1'}
+ await f.s.put('broadcast',j);await f.fire(Actor)
+ assert.ok(await f.s.get('review:1:'+phase))
+ await f.actor(Actor).fetch(request(message(2,'/cancel')));await f.fire(Actor)
+ assert.ok(await f.s.get('review:1:'+phase));assert.ok(!f.calls.find(c=>c.method==='copyMessage'))
+ })
+}
+test('instant cancellation during long wait preserves queued commands',async t=>{
+ const f=fixture(t),j=batch(f);j.due=Date.now()+86400000
+ await f.s.put('broadcast',j)
+ await f.actor(Actor).fetch(request(message(2,'/cancel')))
+ await f.fire(Actor);await f.fire(Actor)
+ assert.equal((await f.s.get('last')).state,'cancelled')
+ assert.ok(!f.calls.find(c=>c.method==='copyMessage'))
+})
+test('menu cleanup and fail-closed webhook registration',()=>{
+ const m=menus(['11','22','11'],['33','22'])
+ assert.equal(m[0][1].commands.length,1);assert.equal(m.length,4)
+ assert.equal(m[1][1].scope.chat_id,'33');assert.equal(m[2][1].commands.length,11)
+ assert.throws(()=>registration('http://x/telegram','a'.repeat(32)))
+ assert.equal(registration('https://x/telegram','a'.repeat(32)).drop_pending_updates,false)
+})
+for(const key of ['settings','join','start','media','caption','buttons','edit','add','setJoin','b1']){
+ test('internal page formatting '+key,()=>{
+ const r=page({},key,false,'v1')
+ assert.match(r.text,/^<b><u>[A-Z ]+<\/u><\/b>\n\n<i>.{48}/)
+ const labels=r.reply_markup.inline_keyboard.flat().map(x=>x.text)
+ assert.equal(labels.some(x=>x.startsWith('❮❮ ')),!['settings','start','join'].includes(key))
+ if(key==='media')assert.ok(labels[0].startsWith('✚'))
+ })
+}
+test('links, styles and entity across two placeholders',()=>{
+ const e={BOT_USERNAME:'bot',BOT_DISPLAY_NAME:'Test'}
+ const s='⭐ Hello {mention} in {chat}!'
+ const r=render(e,{id:42,first_name:'😀'},{title:'🌍'},s,[{offset:0,length:s.length,type:'bold'}])
+ assert.equal(r.text,'⭐ Hello 😀 in 🌍!');assert.equal(r.entities[0].length,r.text.length);assert.equal(r.entities[1].length,2)
+ for(const v of ['javascript:x','https://[','https://foo:bad','https://x@foo','http://a\nb','https://\\test'])assert.equal(validUrl(v),false)
+ assert.ok(validUrl('https://example.org/a?b=1&x=2'))
+ const b={text:'ExT',url:'https://x',style:'primary',icon_custom_emoji_id:'123'}
+ assert.deepEqual(keyboard({b4:b,about:false}).inline_keyboard,[[b]])
+})
+for(const kind of ['photo','video','animation','document','audio','voice','sticker','video_note']){
+ test('file ID reuse and original markup '+kind,()=>{
+ const markup={inline_keyboard:[[{text:'MiX',url:'https://example.org'}]]}
+ const r=post({BOT_USERNAME:'test'},{join:{kind,file:'original',reply_markup:markup,text:'Custom',has_spoiler:true}}, {},{},'join')
+ assert.equal(r.payload[kind],'original');assert.deepEqual(r.payload.reply_markup,markup)
+ if(!['sticker','video_note'].includes(kind))assert.equal(r.payload.caption,'Custom')
+ })
+}
+test('body, Retry-After and global signal precedence',()=>{
+ assert.deepEqual(refusal({...wait(300),description:'Global limit'},'sendMessage',{},0,'60'),{key:'bot',until:300000})
+ assert.equal(refusal(wait(10),'sendMessage',{},1,'3600').until,3600001)
+ assert.equal(refusal({description:'retry after 45'},'sendMessage',{},0).until,45000)
+})

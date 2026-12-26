@@ -13,7 +13,7 @@ export async function runtime(options={}){
  const mf=new Miniflare(convertV4MiniflareOptions({
  modules:true,scriptPath:'dist/index.js',compatibilityDate:'2026-12-17',
  bindings:{OWNER_IDS:'11,22',BOT_TOKEN:'123:example',BOT_DISPLAY_NAME:'JoinBot',BOT_USERNAME:'test_bot',DEFAULT_PHOTO_ID:'cached',WEBHOOK_SECRET:secret},
- durableObjects:{ACTORS:{className:'Actor',useSQLite:true}},d1Databases:['DB'],
+ durableObjects:{JOINS:{className:'Join',useSQLite:true},ACTORS:{className:'Actor',useSQLite:true}},d1Databases:['DB'],
  outboundService:async r=>{
  const method=new URL(r.url).pathname.split('/').pop(),p=await r.json()
  const id=method.startsWith('edit')?p.message_id:++mid

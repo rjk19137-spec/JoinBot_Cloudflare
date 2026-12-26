@@ -1,7 +1,7 @@
 import {about,welcome} from './content'
 export type Data=Record<string,any>
 export interface Env {
- DB:D1Database; ACTORS:DurableObjectNamespace; WEBHOOK_SECRET:string; BOT_TOKEN:string; OWNER_IDS:string;
+ JOINS:DurableObjectNamespace; DB:D1Database; ACTORS:DurableObjectNamespace; WEBHOOK_SECRET:string; BOT_TOKEN:string; OWNER_IDS:string;
  BOT_USERNAME:string;BOT_DISPLAY_NAME:string;DEFAULT_PHOTO_ID:string
 }
 export const owner=(e:Env,id:number)=>e.OWNER_IDS.split(/[,;\s]+/).includes(String(id))

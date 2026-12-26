@@ -11,11 +11,11 @@ export function route(u:Data){
  if(!Number.isSafeInteger(u?.update_id)||u.update_id<0||[u.message,u.callback_query,u.chat_join_request].filter(Boolean).length!==1)return
  const a=u.chat_join_request,q=u.callback_query,m=u.message??q?.message
  if(a){
- if(!id(a.from?.id)||!id(Math.abs(a.chat?.id))||typeof a.chat.id!=='number'||(a.user_chat_id!=null&&!id(a.user_chat_id)))return
- return 'join:'+u.update_id
+ if(typeof a.from?.first_name!=='string'&&a.from?.first_name!=null||!id(a.from?.id)||!id(Math.abs(a.chat?.id))||typeof a.chat.id!=='number'||(a.user_chat_id!=null&&!id(a.user_chat_id)))return
+ return 'join:'+(u.update_id%32)
  }
  const uid=q?q.from?.id:m?.from?.id
- if(!id(uid)||!id(m?.message_id)||m.text!=null&&typeof m.text!=='string'||q&&(!q.id||typeof q.data!=='string'))return
+ if(!id(uid)||typeof m?.chat!=='object'||!id(m?.message_id)||m.text!=null&&typeof m.text!=='string'||q&&(!q.id||typeof q.data!=='string'))return
  return m.chat?.type==='private'&&m.chat.id===uid?'user:'+uid:'ignore'
 }
 export default {
@@ -41,7 +41,7 @@ export default {
  if(!name)return reply(400)
  if(name==='ignore')return reply()
  if(u.message&&!owner(e,u.message.from.id)&&cmd(u.message)!=='/start')return reply()
- try{return await e.ACTORS.getByName(name).fetch('https://internal/accept',{method:'POST',body:JSON.stringify(u)})}
+ try{return await (u.chat_join_request?e.JOINS:e.ACTORS).getByName(name).fetch('https://internal/accept',{method:'POST',body:JSON.stringify(u)})}
  catch{return reply(503)}
  }
 }
@@ -70,7 +70,7 @@ export class Actor extends DurableObject<Env>{
  const k='q:'+pad(n)
  const cancel=owner(this.env,uid)&&u.message&&cmd(u.message)==='/cancel'
  return this.s.transaction(async t=>{
- if(await t.get('seen:'+n)){return reply()}
+ if(await t.get('seen:'+n)){if(await t.get(k))await wake(t,at);return reply()}
  const size=await t.get<number>('size')??0
  if(size>=256&&!cancel)return reply(503)
  if(cancel){
@@ -145,8 +145,7 @@ export class Actor extends DurableObject<Env>{
  }else await x.save()
  return
  }
- if(j.update.chat_join_request)await join(x)
- else{
+ {
  const last=await s.get<Data>('lastInput')
  if(last&&j.id>=0&&last.id>j.id&&j.at-last.at<604800000)throw new Review()
  result=await handle(x,ui)
@@ -168,7 +167,7 @@ export class Actor extends DurableObject<Env>{
  if(result.ui)await t.put('ui',{...result.ui,uid:j.uid})
  if(result.broadcast)await t.put('broadcast',result.broadcast)
  if(key!=='timeout'){
- if(!j.update.chat_join_request){
+ {
  const last=await t.get<Data>('lastInput')
  if(!last||last.id<j.id||j.at-last.at>=604800000)await t.put('lastInput',{id:j.id,at:j.at})
  }
@@ -176,6 +175,69 @@ export class Actor extends DurableObject<Env>{
  await t.put('size',(await t.get<number>('size')??1)-1)
  }
  await t.delete([key,'active'])
+ })
+ }
+}
+
+// A bounded, due-ordered queue per shard. A separate receipt key survives
+// deadline moves and prevents competing webhook deliveries from enqueuing twice.
+const ready=(j:Job)=>'due:'+pad(j.due)+':'+pad(j.id)
+export class Join extends DurableObject<Env>{
+ async fetch(r:Request){
+ const u=await r.json<Data>(),a=u.chat_join_request,at=Date.now()
+ const {id,first_name,last_name,username,is_bot}=a.from
+ const chat={id:a.chat.id,title:a.chat.title,username:a.chat.username}
+ const update={chat_join_request:{from:{id,first_name,last_name,username,is_bot},chat,user_chat_id:a.user_chat_id}}
+ const job:Job={id:u.update_id,uid:id,at,due:at,update,steps:{}}
+ return this.ctx.storage.transaction(async t=>{
+ if(await t.get('seen:'+job.id)){if(!await t.getAlarm()&&await first(t,'due:'))await wake(t,at);return reply()}
+ const size=await t.get<number>('size')??0
+ if(size>=512)return reply(503)
+ await t.put({[ready(job)]:job,['seen:'+job.id]:true,size:size+1})
+ await wake(t,at)
+ return reply()
+ })
+ }
+ async alarm(){
+ const s=this.ctx.storage
+ try{
+ const now=Date.now()
+ const pending=await s.list<Job>({prefix:'due:',end:'due:'+pad(now+1),limit:4})
+ // Wait for every in-flight mutation before propagating a storage error.
+ const settled=await Promise.allSettled([...pending].map(([k,j])=>this.process(k,j)))
+ if(settled.some(v=>v.status==='rejected'))throw Error()
+ const expired=await s.list<number>({prefix:'gc:',end:'gc:'+pad(now+1),limit:32})
+ if(expired.size)await s.delete([...expired].flatMap(([key,id])=>[key,'seen:'+id]))
+ await s.transaction(async t=>{
+ const a=await first(t,'due:'),b=await first(t,'gc:')
+ const due=Math.min(a?Number(a[0].slice(4,20)):Infinity,b?Number(b[0].slice(3,19)):Infinity)
+ if(Number.isFinite(due))await wake(t,Math.max(Date.now(),due))
+ })
+ }catch{
+ console.error('Join checkpoint unavailable')
+ await s.setAlarm(Date.now()+5000)
+ }
+ }
+ async process(key:string,j:Job){
+ const s=this.ctx.storage,x=new Journal(this.env,s,key,j)
+ try{
+ await x.publish()
+ if(j.due>Date.now())throw new Pause(j.due)
+ await join(x)
+ await this.env.DB.prepare('DELETE FROM effects WHERE id=?').bind(j.id).run()
+ }catch(err){
+ if(err instanceof Pause)j.due=err.until
+ else{
+ j.failures=(j.failures??0)+1
+ j.due=Date.now()+Math.min(60000,1000*2**Math.min(j.failures,6))
+ }
+ await s.transaction(async t=>{await t.delete(key);await t.put(ready(j),j);await wake(t,j.due)})
+ return
+ }
+ const until=Date.now()+ttl
+ await s.transaction(async t=>{
+ await t.delete(key)
+ await t.put({'size':(await t.get<number>('size')??1)-1,['gc:'+pad(until)+':'+j.id]:j.id})
  })
  }
 }
