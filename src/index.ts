@@ -33,9 +33,9 @@ export default {
     const url = new URL(r.url);
     if (url.protocol !== "https:") return reply(404);
     const configured =
-      e.WEBHOOK_SECRET?.length >= 32 &&
-      e.BOT_TOKEN &&
-      e.OWNER_IDS;
+      typeof e.WEBHOOK_SECRET==="string" && /^[A-Za-z0-9_-]{32,256}$/.test(e.WEBHOOK_SECRET) &&
+      typeof e.BOT_TOKEN==="string" && /^[1-9]\d*:[A-Za-z0-9_-]+$/.test(e.BOT_TOKEN) &&
+      typeof e.OWNER_IDS==="string" && e.OWNER_IDS.split(/[,;\s]+/).some(x=>/^[1-9]\d*$/.test(x)&&Number.isSafeInteger(Number(x)));
     if (url.pathname === "/health" && r.method === "GET") {
       if (!configured) return reply(503);
       try {
@@ -47,6 +47,13 @@ export default {
       } catch {
         return reply(503);
       }
+    }
+    if (url.pathname === "/ready" && r.method === "GET") {
+      if(!configured)return reply(503);
+      try{
+        const row=await e.DB.prepare("SELECT (SELECT rev FROM config WHERE id=1) AS rev,(SELECT status FROM bot_activation WHERE id=1) AS activation,(SELECT json_extract(doc,'$.id') FROM bot_info WHERE id=1) AS bot").first<{rev:number|null;activation:string|null;bot:number|null}>();
+        return reply(row&&row.rev!==null&&row.activation==="registered"&&String(row.bot)===e.BOT_TOKEN.split(":")[0]?200:503);
+      }catch{return reply(503);}
     }
     if (url.pathname === "/initialize" && r.method === "POST") {
       if (e.RECOVERY_SECRET === e.WEBHOOK_SECRET || !matches(r.headers.get("X-Recovery-Secret"), e.RECOVERY_SECRET)) return reply(403);

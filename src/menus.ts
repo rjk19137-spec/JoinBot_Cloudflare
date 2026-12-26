@@ -1,9 +1,11 @@
 import type { Data, Env } from "./ui";
+import {telegramRequest,rateGate,type TelegramReply,type GateQuery,type GateUpdate} from "./telegram";
+import {isObject} from "./protocol";
 import { refusal, scopes } from "./journal";
 import commands from "../scripts/menu.json";
 type Task = {uid:string; remove?:boolean};
 type MenuState = {signature:string;owners:string[];results:Data};
-type Setup = {index:number;owners:string[];due:number;results:Data;tasks?:Task[];signature?:string;gate?:Data;sending?:boolean;verify?:boolean};
+type Setup = {index:number;owners:string[];due:number;results:Data;tasks?:Task[];signature?:string;gate?:GateUpdate;sending?:boolean;verify?:boolean};
 const validId=(x:string)=>/^[1-9]\d{0,18}$/.test(x)&&Number.isSafeInteger(Number(x));
 const ownersOf=(e:Env)=>[...new Set(e.OWNER_IDS.split(/[,;\s]+/).filter(validId))].sort();
 const signatureOf=(owners:string[])=>JSON.stringify({owners,commands});
@@ -55,17 +57,14 @@ export async function runMenus(s:DurableObjectStorage,e:Env) {
   const save=async(next:Setup)=>{await s.transaction(async t=>{await t.put("menu:pending",next);await t.setAlarm(next.due);});};
   const advance=async(status:string)=>save({...p,index:p.index+1,results:{...p.results,[uid]:status},due:Date.now(),sending:false,verify:false,gate:undefined});
   const method=p.verify||p.sending?"getMyCommands":task.remove?"deleteMyCommands":"setMyCommands";
-  const limits=e.ACTORS.getByName("limits");
-  const gate=async(data:Data)=>{const r=await limits.fetch("https://internal/limits",{method:"POST",body:JSON.stringify(data)});if(!r.ok)throw Error("Menu gate unavailable");return Number(await r.text());};
+  const gate=(data:GateQuery|GateUpdate)=>rateGate(e,data);
   if(p.gate){await gate(p.gate);delete p.gate;await s.put("menu:pending",p);}
   const due=await gate({keys:scopes(method)});
   if(due>Date.now())return save({...p,due});
   if(method!=="getMyCommands")await s.put("menu:pending",{...p,sending:true});
-  let r:Data,header:string|null;
+  let r:TelegramReply,header:string|null;
   try{
-    const res=await fetch("https://api.telegram.org/bot"+e.BOT_TOKEN+"/"+method,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(method==="setMyCommands"?{scope,commands:expected}:{scope}),redirect:"manual",signal:AbortSignal.timeout(15000)});
-    header=res.headers.get("Retry-After");r=await res.json<Data>();
-    if(res.status===429)r={...r,ok:false,error_code:429};else if(!res.ok)r={...r,ok:false};
+    ({reply:r,header}=await telegramRequest(e,method,method==="setMyCommands"?{scope,commands:expected}:{scope}));
   }catch{
     if(method!=="getMyCommands")return save({...p,verify:true,sending:false,due:Date.now()});
     return advance("unconfirmed");
@@ -77,6 +76,6 @@ export async function runMenus(s:DurableObjectStorage,e:Env) {
     console.warn("Telegram command menu rejected",{method,code:Number.isSafeInteger(r.error_code)?r.error_code:0,scope:uid==="default"?"default":"owner"});
     return advance("rejected_"+String(r.error_code??"unknown"));
   }
-  const confirmed=r.ok&&Array.isArray(r.result)&&r.result.length===expected.length&&r.result.every((x:Data,i:number)=>x.command===expected[i].command&&x.description===expected[i].description);
+  const confirmed=r.ok&&Array.isArray(r.result)&&r.result.length===expected.length&&r.result.every((x:unknown,i:number)=>isObject(x)&&x.command===expected[i].command&&x.description===expected[i].description);
   return advance(confirmed?(task.remove?"removed":"verified"):"unconfirmed");
 }
