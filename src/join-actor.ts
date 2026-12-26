@@ -3,6 +3,7 @@ import type {Data,Env} from "./ui";
 import {route} from "./protocol";
 import {Journal,GateBatch,Pause,type Job} from "./journal";
 import {join} from "./handlers";
+import {JoinAccountingBatch} from "./accounting";
 import {reply,RECEIPT_TTL_MS as ttl,pad,first,wake,repair,retryDelay,validJob,quarantine} from "./queue";
 // A bounded, due-ordered queue per shard. A separate receipt key survives
 // deadline moves and prevents competing webhook deliveries from enqueuing twice.
@@ -79,9 +80,9 @@ export class Join extends DurableObject<Env> {
         if(cost>budget)break;
         selected.push(entry);budget-=cost;
       }
-      const gate=new GateBatch(this.env),completed=new Map<string,Job>();
+      const gate=new GateBatch(this.env),accounting=new JoinAccountingBatch(this.env),completed=new Map<string,Job>();
       // Keep each intent/result checkpoint; combine safe final SQL cleanup.
-      const settled=await Promise.allSettled(selected.map(([k,j])=>this.process(k,j,gate,completed)));
+      const settled=await Promise.allSettled(selected.map(([k,j])=>this.process(k,j,gate,completed,accounting)));
       if(completed.size){
         const ids=[...completed.values()].map(j=>j.id);
         await this.env.DB.prepare("DELETE FROM effects WHERE id IN ("+ids.map(()=>"?").join(",")+")").bind(...ids).run();
@@ -116,13 +117,13 @@ export class Join extends DurableObject<Env> {
       await wake(s, Date.now() + 5000);
     }
   }
-  async process(key: string, j: Job, gate?:GateBatch, completed?:Map<string,Job>) {
+  async process(key: string, j: Job, gate?:GateBatch, completed?:Map<string,Job>,accounting?:JoinAccountingBatch) {
     const s = this.ctx.storage,
       x = new Journal(this.env, s, key, j,gate);
     try {
       await x.publish();
       if (j.due > Date.now()) throw new Pause(j.due);
-      await join(x);
+      await join(x,accounting);
       if(completed){completed.set(key,j);return;}
       await this.env.DB.prepare("DELETE FROM effects WHERE id=?")
         .bind(j.id)

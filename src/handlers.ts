@@ -11,24 +11,19 @@ import {
 import { Journal, Review, cancelled, type Job } from "./journal";
 import { welcome } from "./content";
 import { withBotInfo } from "./bot-info";
+import {accountJoin,type JoinAccountingBatch} from "./accounting";
 import commands from "../scripts/menu.json";
 const needsIdentity=(text:unknown)=>typeof text==="string"&&/\{bot_(?:name|mention)\}/.test(text);
-export async function join(x: Journal) {
+export async function join(x: Journal,accounting?:JoinAccountingBatch) {
   const a = x.j.update.chat_join_request;
   const r = await x.tg("approve", "approveChatJoinRequest", {
     chat_id: a.chat.id,
     user_id: a.from.id,
   });
   const snapshot = await x.once("account", async () => {
-    const db = x.e.DB;
-    const kind = r.ok ? "approved" : r.unknown ? "unresolved" : "failed";
-    // A fresh effect returns the exact settings snapshot in one statement.
-    // Only a replay of an existing id requires a separate read.
-    const inserted=await db.prepare(
-      "INSERT OR IGNORE INTO effects(id,kind,patch) SELECT ?,?,CASE WHEN ? THEN json_extract(doc,'$.join') END FROM config WHERE id=1 RETURNING patch"
-    ).bind(x.j.id,kind,r.ok&&a.user_chat_id?1:0).first<{patch:string|null}>();
-    const saved=inserted??await db.prepare("SELECT patch FROM effects WHERE id=?").bind(x.j.id).first<{patch:string|null}>();
-    if(!saved)throw Error("Join accounting snapshot unavailable");
+    const kind=r.ok?"approved":r.unknown?"unresolved":"failed";
+    const welcome=!!(r.ok&&a.user_chat_id);
+    const saved=accounting?await accounting.account(x.j.id,kind,welcome):await accountJoin(x.e,x.j.id,kind,welcome);
     return JSON.parse(saved.patch??"null");
   });
   if (snapshot) {
@@ -149,6 +144,7 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
       input,
     };
     const ids = [ui.prompt, ui.preview, ...remove];
+    if((fresh||key!==ui.page)&&ui.labelId)ids.push(ui.labelId);
     if (mid !== ui.mid) ids.push(ui.mid);
     if (notice) {
       const p = await say(notice, "notice");
@@ -349,7 +345,7 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
         ? { ui: { ...ui, input: null, expires: null, actions: [] } }
         : {};
     next.mid = r.mid;
-    await cleanup(ui.mid, ui.preview, ui.prompt, m.message_id);
+    await cleanup(ui.mid, ui.preview, ui.prompt, ui.labelId, m.message_id);
     return { ui: next };
   }
   const a = ui.input;

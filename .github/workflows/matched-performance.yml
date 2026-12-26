@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/matched-performance.yml"
       - "tests/broadcast-bench.mjs"
+      - "src/**"
 permissions:
   contents: read
 jobs:
@@ -20,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          ref: 88714f13a6db7706b15746871aac8b0df3369bf1
+          ref: 53e3305a631de762e303d809e1bd64717467644a
           path: .baseline
           persist-credentials: false
       - uses: actions/setup-node@v5

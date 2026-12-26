@@ -1,0 +1,30 @@
+name: Code quality
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run type:quality
+      - run: npm run audit
+      - name: Verify formatting and produce correction snapshot
+        if: always()
+        run: |
+          npx prettier --write src tests
+          node --input-type=module -e 'import fs from "node:fs"; for(const root of ["src","tests"]) for(const f of fs.readdirSync(root)){if(!/\.(ts|mjs)$/.test(f))continue;const p=root+"/"+f;const data=fs.readFileSync(p,"utf8");const b=Buffer.from(data).toString("base64");for(let i=0;i<b.length;i+=2000)console.log("FMT "+p+" "+i+" "+b.slice(i,i+2000));}'
+          git diff --exit-code -- src tests

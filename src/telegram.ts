@@ -11,7 +11,7 @@ export type TelegramReply={
 export type BotIdentity=JsonObject&{id:number;is_bot:true;username:string;first_name:string};
 export function botIdentity(value:unknown,token:string):BotIdentity|null{
   if(!isObject(value)||!positiveId(value.id)||String(value.id)!==token.split(":")[0]||value.is_bot!==true||
-    typeof value.username!=="string"||!value.username||typeof value.first_name!=="string"||!value.first_name)return null;
+    typeof value.username!=="string"||!/^[A-Za-z0-9_]{1,32}$/.test(value.username)||typeof value.first_name!=="string"||!value.first_name)return null;
   return value as BotIdentity;
 }
 export function messageId(value:unknown):number|undefined{

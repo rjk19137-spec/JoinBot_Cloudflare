@@ -6,7 +6,11 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "wrangler deploy --dry-run --outdir dist",
-    "test": "npm run check && npm run build && node --test tests/*.test.mjs"
+    "test": "npm run check && npm run build && node --test tests/*.test.mjs",
+    "format": "prettier --write src tests",
+    "format:check": "prettier --check src tests",
+    "audit": "npm audit --audit-level=high",
+    "type:quality": "tsc --noEmit --noUnusedLocals --noUnusedParameters"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261223.1",

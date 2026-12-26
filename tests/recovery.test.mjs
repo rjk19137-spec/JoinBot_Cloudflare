@@ -1040,3 +1040,20 @@ test("invalid command checkpoint is retained for review, later command proceeds"
   assert.ok(await f.s.get("quarantine:"+key));
   assert.equal(f.calls.filter(c=>c.method==="sendMessage").length,1);
 });
+
+test("mixed join batch preserves idempotent counters after a lost SQL acknowledgment",async(t)=>{
+  const f=fixture(t);
+  await f.actor().fetch(request(event(1)));
+  await f.actor().fetch(request(event(2)));
+  f.control.lost=true;
+  await f.fire();
+  assert.equal(f.calls.filter(c=>c.method==="approveChatJoinRequest").length,2);
+  const pending=await f.s.list({prefix:"due:",limit:10});
+  assert.ok(pending.size>0);
+  const now=Math.max(...[...pending.values()].map(j=>j.due));
+  t.mock.method(Date,"now",()=>now);
+  for(let i=0;i<3;i++)await f.fire();
+  assert.equal(f.db.prepare("SELECT approved FROM stats").get().approved,2);
+  assert.equal(f.calls.filter(c=>c.method==="approveChatJoinRequest").length,2);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM effects").get().n,0);
+});
