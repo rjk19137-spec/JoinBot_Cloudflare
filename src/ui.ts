@@ -222,9 +222,11 @@ export function post(
 }
 const caps = "ᴀʙᴄᴅᴇғɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ";
 function heading(title: string) {
-  return title.toLowerCase().replace(/[a-z]/g, (c, i) =>
-    i === 0 ? c.toUpperCase() : caps[c.charCodeAt(0) - 97],
-  );
+  return title
+    .toLowerCase()
+    .replace(/[a-z]/g, (c, i) =>
+      i === 0 ? c.toUpperCase() : caps[c.charCodeAt(0) - 97],
+    );
 }
 export const panel = (title: string, body: string) =>
   `<b><u>${heading(title)}</u></b>\n\n<i>${body}</i>`;
