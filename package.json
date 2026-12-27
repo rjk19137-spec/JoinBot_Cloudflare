@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "deploy:bot": "node scripts/deploy-bot.mjs",
     "check": "tsc --noEmit",
     "build": "wrangler deploy --dry-run --outdir dist",
     "test": "npm run check && npm run build && node --test Tests/*.test.mjs",

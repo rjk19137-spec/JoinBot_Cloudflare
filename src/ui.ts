@@ -6,6 +6,8 @@ export interface Env {
   ACTORS: DurableObjectNamespace;
   WEBHOOK_SECRET: string;
   RECOVERY_SECRET?: string;
+  WEBHOOK_URL?: string;
+  ACTIVATION_ID?: string;
   ACTIVATION_CRON?: string;
   BOT_TOKEN: string;
   OWNER_IDS: string;

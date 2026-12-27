@@ -273,8 +273,14 @@ export async function handle(x: Journal, previous: Data): Promise<Result> {
     let r: Data;
     switch (command) {
       case "/start": {
-        const p = post(await withBotInfo(e), c, u, m.chat, "start");
+        const identity = await withBotInfo(e);
+        const p = post(identity, c, u, m.chat, "start");
         r = await call("start", p.method, p.payload);
+        if (r.rejectedMedia) {
+          const text = post(identity, { ...c, media: {} }, u, m.chat, "start");
+          if (text.payload.text)
+            r = await call("startText", text.method, text.payload);
+        }
         if (r.mid) console.info("Start reply confirmed");
         await x.effect("start");
         next.public = "about:open";

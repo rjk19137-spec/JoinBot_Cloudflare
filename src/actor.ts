@@ -67,6 +67,10 @@ export class Actor extends DurableObject<Env> {
     if (new URL(r.url).pathname === "/repair") return repair(this.ctx.storage);
     const u = await r.json<Data>();
     if (new URL(r.url).pathname === "/activation") {
+      if (!u.owner && this.env.ACTIVATION_ID) {
+        await enqueueActivation(this.s, this.env.ACTIVATION_ID);
+        return reply();
+      }
       if (
         (await this.s.get("activation:done")) === "registered" ||
         (u.owner && owner(this.env, Number(u.owner)))

@@ -130,6 +130,7 @@ function fixture(t) {
   db.exec(readFileSync("migrations/0002_bot_info.sql", "utf8"));
   db.exec(readFileSync("migrations/0003_bot_activation.sql", "utf8"));
   db.exec(readFileSync("migrations/0004_bot_menu.sql", "utf8"));
+  db.exec(readFileSync("migrations/0005_webhook_check.sql", "utf8"));
   t.after(() => db.close());
   const calls = [],
     s = new Store(),
@@ -137,6 +138,7 @@ function fixture(t) {
     control = {};
   const e = {
     BOT_TOKEN: "1:fake",
+    WEBHOOK_URL: "https://test.example/telegram",
     OWNER_IDS: "11,22",
     BOT_USERNAME: "bot",
     BOT_DISPLAY_NAME: "Test",
@@ -835,7 +837,7 @@ test("first command bootstraps bot identity without a photo and a cold actor reu
 test("one-time webhook activation checks existing URL, preserves pending updates and verifies registration", async (t) => {
   const { actor, fire, control, calls, db, e } = fixture(t);
   e.WEBHOOK_SECRET = "a".repeat(64);
-  const target = "https://joinbot.wake33029.workers.dev/telegram";
+  const target = e.WEBHOOK_URL;
   const get = e.ACTORS.getByName;
   e.ACTORS.getByName = (name) =>
     name === "bot-info" ? { fetch: async () => Response.json({}) } : get(name);

@@ -16,7 +16,7 @@ new_sqlite_classes = ["Actor"]
 [[d1_databases]]
 binding = "DB"
 database_name = "joinbot"
-database_id = "b9c56ff3-fb7e-4f6a-9ef3-c477514abc03"
+database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
 [[durable_objects.bindings]]

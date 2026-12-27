@@ -397,3 +397,19 @@ test("owner inputs during join load, Join removal and two independent owners", a
   );
   assert.equal(await db.prepare("SELECT doc FROM config").first("doc"), "{}");
 });
+
+test("Start keeps buttons and text on rejected media only", async (t) => {
+  const { mf, calls, msg, step } = await runtime({
+    inspect: true,
+    respond: (method, p) =>
+      method === "sendPhoto"
+        ? { ok: false, error_code: p.chat_id === 71 ? 400 : 403 }
+        : undefined,
+  });
+  t.after(() => mf.dispose());
+  const fallback = await step(msg("/start", 71), "sendMessage");
+  assert.match(fallback.p.text, /𝐖𝐄𝐋𝐂𝐎𝐌𝐄/);
+  assert.ok(fallback.p.reply_markup.inline_keyboard.length);
+  await step(msg("/start", 72), "sendPhoto");
+  assert.equal(calls.filter((c) => c.method === "sendMessage").length, 1);
+});

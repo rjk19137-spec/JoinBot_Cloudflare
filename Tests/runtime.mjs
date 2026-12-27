@@ -92,6 +92,7 @@ export async function runtime(options = {}) {
       "0002_bot_info.sql",
       "0003_bot_activation.sql",
       "0004_bot_menu.sql",
+      "0005_webhook_check.sql",
     ])
       await db.exec(readFileSync("migrations/" + name, "utf8").trim());
     const send = async (u, headers = {}, method = "POST") =>

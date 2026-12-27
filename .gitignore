@@ -10,3 +10,5 @@ dist/
 private/
 
 wrangler.local.toml
+
+.joinbot-*.toml

@@ -32,6 +32,7 @@ export type MutationReceipt = {
   mid?: number;
   unknown?: boolean;
   replace?: boolean;
+  rejectedMedia?: boolean;
 };
 export type Flight = {
   key: string;
@@ -264,6 +265,10 @@ export class Journal {
     return this.record(key, {
       ok: r.ok,
       mid,
+      rejectedMedia:
+        !r.ok &&
+        r.error_code === 400 &&
+        (method === "sendPhoto" || method === "sendAnimation"),
       replace:
         r.error_code === 400 &&
         /message to edit not found|message can't be edited|message can not be edited/i.test(
