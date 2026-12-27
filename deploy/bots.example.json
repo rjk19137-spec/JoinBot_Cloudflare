@@ -1,0 +1,18 @@
+{
+  "bots": [
+    {
+      "id": "bot-one",
+      "accountId": "REPLACE_WITH_32_CHARACTER_CLOUDFLARE_ACCOUNT_ID",
+      "workerName": "joinbot-cloudflare",
+      "databaseName": "joinbot",
+      "databaseId": "REPLACE_WITH_D1_DATABASE_UUID"
+    },
+    {
+      "id": "bot-two",
+      "accountId": "REPLACE_WITH_32_CHARACTER_CLOUDFLARE_ACCOUNT_ID",
+      "workerName": "joinbot-cloudflare",
+      "databaseName": "joinbot",
+      "databaseId": "REPLACE_WITH_D1_DATABASE_UUID"
+    }
+  ]
+}
