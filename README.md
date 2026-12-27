@@ -133,7 +133,7 @@ Use `{user_name}`, `{mention}`, `{bot_name}`, `{bot_mention}` and `{chat}` in cu
 
 ## Local verification
 
-Use Node 24.24.0 and npm with the committed lockfile. Python is only required for offline conversion and its tests.
+Use Node 24.24.0 and npm with the committed lockfile. Python 3.15.3 is only required for offline conversion and its tests. The version pin and requirements live in scripts so Worker builds can skip Python.
 
 ```sh
 npm ci
@@ -142,7 +142,7 @@ node Tests/bench.mjs
 npx wrangler d1 migrations apply DB --local
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r scripts/requirements.txt
 python -m unittest discover -s Tests -p 'offline*.py' -v
 ```
 

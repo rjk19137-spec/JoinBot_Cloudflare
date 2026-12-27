@@ -212,9 +212,9 @@ export async function runActivation(s: DurableObjectStorage, e: Env) {
           ? "registered"
           : "url_matches_secret_unconfirmed"
         : (p.failure ??
-          (p.confirmed
-            ? "webhook_changed_after_set"
-            : "registration_unconfirmed")),
+            (p.confirmed
+              ? "webhook_changed_after_set"
+              : "registration_unconfirmed")),
     );
   }
   if (r.result.url && r.result.url !== activationURL)
