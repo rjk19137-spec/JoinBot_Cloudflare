@@ -337,8 +337,8 @@ test("queued owner commands sort by update and survive cancellation", async (t) 
   for (const v of [message(3, "/cancel"), message(2, "/stats"), message(1)])
     await actor(Actor).fetch(request(v));
   for (let i = 0; i < 3; i++) await fire(Actor);
-  assert.match(calls[0].p.text, /SETTINGS/);
-  assert.match(calls[2].p.text, /STATISTICS/);
+  assert.match(calls[0].p.text, /Sᴇᴛᴛɪɴɢs/);
+  assert.match(calls[2].p.text, /sᴛᴀᴛɪsᴛɪᴄs/);
   assert.match(calls[4].p.text, /cancelled/);
 });
 test("late input never mutates a newer editor", async (t) => {
@@ -514,7 +514,10 @@ for (const key of [
 ]) {
   test("internal page formatting " + key, () => {
     const r = page({}, key, false, "v1");
-    assert.match(r.text, /^<b><u>[A-Z ]+<\/u><\/b>\n\n<i>.{48}/);
+    assert.match(
+      r.text,
+      /^<b><u>[A-Z][ᴀʙᴄᴅᴇғɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ ]*<\/u><\/b>\n\n<i>.{48}/,
+    );
     const labels = r.reply_markup.inline_keyboard.flat().map((x) => x.text);
     assert.equal(
       labels.some((x) => x.startsWith("❮❮ ")),

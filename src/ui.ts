@@ -220,8 +220,14 @@ export function post(
     payload: p,
   };
 }
-export const panel = (title: string, body: string, bot = "") =>
-  `<b><u>${title.toUpperCase()}</u>${bot}</b>\n\n<i>${body}</i>`;
+const caps = "ᴀʙᴄᴅᴇғɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ";
+function heading(title: string) {
+  return title.toLowerCase().replace(/[a-z]/g, (c, i) =>
+    i === 0 ? c.toUpperCase() : caps[c.charCodeAt(0) - 97],
+  );
+}
+export const panel = (title: string, body: string) =>
+  `<b><u>${heading(title)}</u></b>\n\n<i>${body}</i>`;
 export function page(
   c: Data,
   key: string,
@@ -236,7 +242,7 @@ export function page(
     title = key;
   switch (key) {
     case "settings":
-      body = "Choose which message to customize for your members.";
+      body = "Configure Bot Settings Using the Buttons Below.";
       rows = [[b("sᴛᴀʀᴛ", "start")], [b("ᴊᴏɪɴ ᴍᴇssᴀɢᴇ", "join")]];
       break;
     case "start":
@@ -306,16 +312,16 @@ export function page(
               : "buttons";
   }
   if (parent) rows.push([back(token + "|" + parent)]);
-  const bot =
+  if (
     key === "settings" &&
     identity?.BOT_DISPLAY_NAME &&
     /^@?[A-Za-z0-9_]+$/.test(identity.BOT_USERNAME || "")
-      ? " <i>" +
-        render(identity, {}, {}, "{bot_mention}", [], true).text +
-        "</i>"
-      : "";
+  ) {
+    const bot = render(identity, {}, {}, "{bot_mention}", [], true).text;
+    body = `✰ ɴᴀᴍᴇ: ${bot}</i>\n\n<i>${body}`;
+  }
   return {
-    text: panel(title, body, bot),
+    text: panel(title, body),
     ...(key === "settings"
       ? { link_preview_options: { is_disabled: true } }
       : {}),
